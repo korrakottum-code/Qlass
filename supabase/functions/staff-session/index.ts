@@ -98,6 +98,7 @@ const depositErrors = new Set([
   "invalid_name", "invalid_phone", "invalid_amount", "invalid_date", "invalid_branch", "invalid_promo",
   "deposit_not_found", "deposit_cancelled", "deposit_already_booked", "queue_not_found", "queue_phone_mismatch",
   "queue_already_linked", "queue_not_new", "invalid_reason", "invalid_deposit_payload", "invalid_range",
+  "slip_limit",
 ]);
 const MAX_SLIP_BYTES = 1_500_000;
 const isUuidValue = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
@@ -797,6 +798,37 @@ Deno.serve(async (req) => {
         const { data: signed, error: signError } = await supabase.storage.from("deposit-slips").createSignedUrl(String(path), 60);
         if (signError) throw signError;
         return response({ url: signed.signedUrl }, 200, origin);
+      }
+
+      // สลิปหลายใบ (PR แนบสลิปเพิ่ม 29 พ.ย. 2569) — ใบแรกยังอยู่ transfer_deposits.slip_path ตามเดิม
+      // ใบที่ 2 เป็นต้นไปอยู่ transfer_deposit_slips รวมสูงสุด 5 ใบ; เติมสลิปไม่เปลี่ยนยอดโอน
+      if (body.action === "deposit_slip_urls") {
+        if (!isUuidValue(body.depositId)) return response({ error: "invalid_deposit_payload" }, 400, origin);
+        const { data: info, error } = await supabase.rpc("deposit_slip_paths_v1", { p_deposit_id: body.depositId, p_branch_id: ownBranch });
+        if (error) return fail(error);
+        const paths = Array.isArray(info?.paths) ? info.paths.map(String) : [];
+        if (paths.length === 0) return response({ error: "deposit_not_found" }, 404, origin);
+        const { data: signed, error: signError } = await supabase.storage.from("deposit-slips").createSignedUrls(paths, 60);
+        if (signError) throw signError;
+        return response({ urls: (signed ?? []).map((s) => s.signedUrl ?? null), cancelled: info?.cancelled === true }, 200, origin);
+      }
+
+      if (body.action === "deposit_slip_add") {
+        if (!isUuidValue(body.depositId)) return response({ error: "invalid_deposit_payload" }, 400, origin);
+        const slip = decodeSlip(body.slipBase64);
+        if (!slip) return response({ error: "invalid_slip" }, 400, origin);
+        const month = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 7);
+        const path = `${month}/${crypto.randomUUID()}.${slip.ext}`;
+        const { error: uploadError } = await supabase.storage.from("deposit-slips").upload(path, slip.bytes, { contentType: slip.type, upsert: false });
+        if (uploadError) throw uploadError;
+        const { data, error } = await supabase.rpc("deposit_slip_add_v1", {
+          p_actor_staff_id: staffId, p_deposit_id: body.depositId, p_branch_id: ownBranch, p_slip_path: path,
+        });
+        if (error) {
+          await supabase.storage.from("deposit-slips").remove([path]).catch(() => {});
+          return fail(error);
+        }
+        return response({ slipCount: Number(data?.slipCount ?? 0) }, 200, origin);
       }
 
       return response({ error: "invalid_deposit_payload" }, 400, origin);

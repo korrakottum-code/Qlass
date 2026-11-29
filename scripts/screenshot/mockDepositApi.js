@@ -137,6 +137,25 @@ export async function fetchDepositSlipUrl(_t, depositId) {
   return slips.get(depositId) || fail("deposit_not_found");
 }
 
+const extraSlips = new Map();
+export async function fetchDepositSlipUrls(_t, depositId) {
+  const d = deposits.find((x) => x.id === depositId);
+  if (!d || !slips.has(depositId)) fail("deposit_not_found");
+  return { urls: [slips.get(depositId), ...(extraSlips.get(depositId) || [])], cancelled: Boolean(d.cancelledAt) };
+}
+
+export async function addDepositSlip(_t, depositId, slipBase64) {
+  const d = deposits.find((x) => x.id === depositId);
+  if (!d) fail("deposit_not_found");
+  if (d.cancelledAt) fail("deposit_cancelled");
+  if (!slipBase64) fail("invalid_slip");
+  const list = extraSlips.get(depositId) || [];
+  if (list.length >= 4) fail("slip_limit");
+  list.push(`data:image/jpeg;base64,${slipBase64}`);
+  extraSlips.set(depositId, list);
+  return list.length + 1;
+}
+
 export async function fetchDepositStats(_t, { from = null, to = null } = {}) {
   const u = me();
   const all = ["superadmin", "head_admin", "ceo"].includes(u?.role);
