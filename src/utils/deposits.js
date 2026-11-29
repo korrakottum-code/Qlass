@@ -6,6 +6,8 @@ export const DEPOSIT_PAGE_SIZE = 50;
 // วันที่บันทึกย้อนได้ไม่เกิน 7 วัน ห้ามล่วงหน้า (ตรงกับ deposit_create_v1)
 export const DEPOSIT_BACKDATE_DAYS = 7;
 export const MAX_SLIP_BYTES = 1_500_000;
+// สลิปต่อรายการรวมสูงสุด (ใบแรก + เติมได้อีก 4) — ตรงกับ deposit_slip_add_v1
+export const MAX_DEPOSIT_SLIPS = 5;
 
 export function phoneDigits(value) {
   return String(value ?? "").replace(/\D/g, "");

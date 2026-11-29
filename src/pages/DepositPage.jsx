@@ -1,14 +1,14 @@
 // ลูกค้าโอนแล้ว รอจองคิว — บันทึกการโอน (สลิปบังคับ) / รายชื่อ + ปุ่ม "เลือกวันที่" / ยอดรวมรายคนบันทึก
 // ข้อมูลไม่อยู่ใน state ของ App.jsx (แบบเดียวกับคูปอง): ตารางปิดจากคีย์หน้าเว็บ ทุกอย่างผ่าน staff-session deposit_*
 // ปุ่ม "เลือกวันที่" ส่งรายการกลับไปให้ App.jsx เปิดฟอร์มบันทึกคิวเดิม แล้วผูกคิวกลับมาหลังบันทึกสำเร็จ
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { formatThaiDate, blockToTime, getTodayStr } from "../utils/helpers";
 import { useSubmissionLock } from "../hooks/useSubmissionLock";
 import { pickDatePresets, daySpan } from "../utils/datePresets";
 import { serverErrorCode } from "../utils/sessionApi";
-import { getServerSessionToken, depositsAvailable, listDeposits, createDeposit, updateDepositPromo, cancelDeposit, fetchDepositSlipUrl, fetchDepositStats } from "../utils/depositApi";
+import { getServerSessionToken, depositsAvailable, listDeposits, createDeposit, updateDepositPromo, cancelDeposit, fetchDepositSlipUrl, fetchDepositSlipUrls, addDepositSlip, fetchDepositStats } from "../utils/depositApi";
 import {
-  DEPOSIT_PAGE_SIZE, MAX_SLIP_BYTES, validateDepositForm, depositBookingState, canBookDeposit,
+  DEPOSIT_PAGE_SIZE, MAX_SLIP_BYTES, MAX_DEPOSIT_SLIPS, validateDepositForm, depositBookingState, canBookDeposit,
   formatBaht, formatPhone, sumDepositStats, depositCommissionForRow, depositRecordedAt, summarizeDepositsByPromo,
 } from "../utils/deposits";
 import Modal, { ModalHeader, ModalBody } from "../components/Modal";
@@ -26,6 +26,7 @@ const ERRORS = {
   invalid_branch: "ไม่พบสาขาที่เลือก",
   invalid_promo: "ไม่พบโปรที่เลือก",
   invalid_slip: "ไฟล์สลิปไม่ถูกต้อง (ต้องเป็นรูป JPG/PNG/WebP ไม่เกิน 1.5 MB)",
+  slip_limit: `แนบสลิปได้สูงสุด ${MAX_DEPOSIT_SLIPS} ใบต่อรายการ`,
   deposit_not_found: "ไม่พบรายการนี้",
   deposit_cancelled: "รายการนี้ถูกยกเลิกแล้ว",
   deposit_already_booked: "รายการนี้จองคิวไปแล้ว",
@@ -74,8 +75,111 @@ async function compressSlip(file) {
   }
 }
 
+// ดูสลิปทุกใบ + เติมสลิปให้รายการเดิม (ไม่เปลี่ยนยอดโอน)
+// ถ้าเซิร์ฟเวอร์ยังเป็นรุ่นเก่า (ไม่รู้จัก deposit_slip_urls) ถอยไปเปิดใบแรกแบบเดิม และซ่อนปุ่มเติม
+function SlipModal({ deposit, title, token, onToast, onClose }) {
+  const [state, setState] = useState({ urls: null, cancelled: Boolean(deposit.cancelledAt), legacy: false });
+  const [reload, setReload] = useState(0);
+  const [uploading, setUploading] = useState(false);
+  const addRef = useRef(null);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const data = await fetchDepositSlipUrls(token, deposit.id);
+        if (alive) setState({ urls: (data?.urls || []).filter(Boolean), cancelled: data?.cancelled === true || Boolean(deposit.cancelledAt), legacy: false });
+      } catch (err) {
+        let failure = err;
+        const code = (await serverErrorCode(err)) || err?.message;
+        if (!alive) return;
+        if (code === "invalid_deposit_payload") {
+          try {
+            const url = await fetchDepositSlipUrl(token, deposit.id);
+            if (alive) setState({ urls: [url], cancelled: Boolean(deposit.cancelledAt), legacy: true });
+            return;
+          } catch (err2) {
+            failure = err2;
+          }
+        }
+        if (!alive) return;
+        onToast?.("error", await explain(failure));
+        onClose();
+      }
+    })();
+    return () => { alive = false; };
+  }, [deposit.id, deposit.cancelledAt, token, reload, onToast, onClose]);
+
+  const count = state.urls?.length || 0;
+  const canAdd = state.urls && !state.legacy && !state.cancelled && count < MAX_DEPOSIT_SLIPS;
+
+  async function handleAdd(e) {
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (files.length === 0 || uploading) return;
+    const room = MAX_DEPOSIT_SLIPS - count;
+    setUploading(true);
+    let ok = 0;
+    try {
+      for (const file of files.slice(0, room)) {
+        let slip;
+        try {
+          slip = await compressSlip(file);
+        } catch (err) {
+          onToast?.("error", err?.message === "too_large" ? "รูปสลิปใหญ่เกินไป ลองถ่าย/แคปใหม่" : "เปิดไฟล์นี้ไม่ได้ กรุณาเลือกรูปสลิป (JPG/PNG)");
+          continue;
+        }
+        try {
+          await addDepositSlip(token, deposit.id, slip.base64);
+          ok += 1;
+        } catch (err) {
+          onToast?.("error", await explain(err));
+          break;
+        }
+      }
+      const over = files.length > room ? ` (ครบ ${MAX_DEPOSIT_SLIPS} ใบแล้ว รูปที่เกิน ${files.length - room} รูปไม่ได้แนบ)` : "";
+      if (ok > 0) onToast?.("success", `แนบสลิปเพิ่ม ${ok} ใบแล้ว${over}`);
+      else if (over) onToast?.("error", ERRORS.slip_limit);
+    } finally {
+      setUploading(false);
+      if (ok > 0) setReload((k) => k + 1);
+    }
+  }
+
+  return (
+    <Modal onClose={onClose}>
+      <ModalHeader title={`สลิป${count > 1 ? ` ${count} ใบ` : ""} · ${title}`} onClose={onClose} />
+      <ModalBody>
+        {!state.urls && <div style={{ textAlign: "center", color: "var(--text3)", padding: 20 }}>กำลังโหลด…</div>}
+        {state.urls && (
+          <div style={{ display: "grid", gap: 12 }}>
+            {canAdd && (
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <input ref={addRef} type="file" accept="image/*" multiple style={{ display: "none" }} onChange={handleAdd} />
+                <button type="button" className="btn btn-sm btn-primary" disabled={uploading} onClick={() => addRef.current?.click()}>{uploading ? "กำลังแนบ…" : "➕ แนบสลิปเพิ่ม"}</button>
+                <span style={{ fontSize: 12, color: "var(--text3)" }}>เพิ่มได้อีก {MAX_DEPOSIT_SLIPS - count} ใบ · แนบสลิปไม่เปลี่ยนยอดโอน</span>
+              </div>
+            )}
+            {state.urls.map((url, i) => (
+              <div key={url}>
+                {count > 1 && <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 4 }}>ใบที่ {i + 1}</div>}
+                <img src={url} alt={`สลิปการโอนใบที่ ${i + 1}`} style={{ maxWidth: "100%", display: "block", margin: "0 auto" }} />
+              </div>
+            ))}
+          </div>
+        )}
+      </ModalBody>
+    </Modal>
+  );
+}
+
 function emptyForm(branchId) {
-  return { customerName: "", customerPhone: "", branchId: branchId || "", procedureId: "", promoId: "", amount: "", recordDate: getTodayStr(), note: "", slipBase64: "", slipPreview: "" };
+  return { customerName: "", customerPhone: "", branchId: branchId || "", procedureId: "", promoId: "", amount: "", recordDate: getTodayStr(), note: "", slipBase64: "", slipPreview: "", slips: [] };
+}
+
+// ใบแรกอยู่ที่ slipBase64 (ช่องเดิมที่ validateDepositForm และ deposit_create ใช้) ใบที่เหลือเติมหลังบันทึกสำเร็จ
+function withSlips(form, slips) {
+  return { ...form, slips, slipBase64: slips[0]?.base64 || "", slipPreview: slips[0]?.preview || "" };
 }
 
 function BookingCell({ deposit, onBook, canBook }) {
@@ -345,24 +449,36 @@ export default function DepositPage({ branches = [], promos = [], procedures = [
   }, [tab, token, statsRange, onToast]);
 
   async function handlePickSlip(e) {
-    const file = e.target.files?.[0];
+    const files = Array.from(e.target.files || []);
     e.target.value = "";
-    if (!file) return;
-    try {
-      const { base64, preview } = await compressSlip(file);
-      setForm((f) => ({ ...f, slipBase64: base64, slipPreview: preview }));
-    } catch (err) {
-      onToast?.("error", err?.message === "too_large" ? "รูปสลิปใหญ่เกินไป ลองถ่าย/แคปใหม่" : "เปิดไฟล์นี้ไม่ได้ กรุณาเลือกรูปสลิป (JPG/PNG)");
+    if (files.length === 0) return;
+    const room = MAX_DEPOSIT_SLIPS - (form.slips?.length || 0);
+    if (room <= 0) { onToast?.("error", ERRORS.slip_limit); return; }
+    const added = [];
+    for (const file of files.slice(0, room)) {
+      try {
+        added.push(await compressSlip(file));
+      } catch (err) {
+        onToast?.("error", err?.message === "too_large" ? "รูปสลิปใหญ่เกินไป ลองถ่าย/แคปใหม่" : "เปิดไฟล์นี้ไม่ได้ กรุณาเลือกรูปสลิป (JPG/PNG)");
+      }
     }
+    if (files.length > room) onToast?.("error", ERRORS.slip_limit);
+    if (added.length) setForm((f) => withSlips(f, [...(f.slips || []), ...added].slice(0, MAX_DEPOSIT_SLIPS)));
+  }
+
+  function removeFormSlip(index) {
+    setForm((f) => withSlips(f, (f.slips || []).filter((_, i) => i !== index)));
   }
 
   async function handleCreate(e) {
     e.preventDefault();
     const problem = validateDepositForm(form, { today: getTodayStr(), branchLocked: branchScoped });
     if (problem) { onToast?.("error", problem); return; }
+    const extras = (form.slips || []).slice(1);
     const r = await run(async () => {
+      let created;
       try {
-        return await createDeposit(token, {
+        created = await createDeposit(token, {
           customerName: form.customerName.trim(), customerPhone: form.customerPhone,
           branchId: branchScoped ? ownBranchId : form.branchId, promoId: form.promoId,
           amount: Number(form.amount), recordDate: form.recordDate, note: form.note.trim(), slipBase64: form.slipBase64,
@@ -371,9 +487,20 @@ export default function DepositPage({ branches = [], promos = [], procedures = [
         onToast?.("error", await explain(err));
         return null;
       }
+      // รายการบันทึกแล้วด้วยใบแรก — ใบที่เหลือส่งทีละใบ ถ้าใบไหนไม่ผ่าน รายการยังอยู่ ให้เติมเองที่ปุ่ม "สลิป"
+      let failed = 0;
+      for (const slip of extras) {
+        try { await addDepositSlip(token, created.id, slip.base64); } catch { failed += 1; }
+      }
+      return { deposit: created, failed };
     });
     if (r.started && r.result) {
-      onToast?.("success", `บันทึกการโอนของ ${r.result.customerName} แล้ว`);
+      const { deposit: saved, failed } = r.result;
+      if (failed > 0) {
+        onToast?.("error", `บันทึกการโอนของ ${saved.customerName} แล้ว แต่สลิป ${failed} ใบแนบไม่สำเร็จ — กดปุ่ม “สลิป” ในรายการเพื่อแนบเพิ่ม (ห้ามบันทึกซ้ำ)`);
+      } else {
+        onToast?.("success", `บันทึกการโอนของ ${saved.customerName} แล้ว${extras.length ? ` (สลิป ${extras.length + 1} ใบ)` : ""}`);
+      }
       setForm(emptyForm(ownBranchId));
       setTab("list");
       setPage(0);
@@ -405,12 +532,9 @@ export default function DepositPage({ branches = [], promos = [], procedures = [
     }
   }
 
-  async function openSlip(deposit) {
-    try {
-      setSlipUrl({ url: await fetchDepositSlipUrl(token, deposit.id), title: `${deposit.customerName} · ${formatBaht(deposit.amount)} บาท` });
-    } catch (err) {
-      onToast?.("error", await explain(err));
-    }
+  const closeSlip = useCallback(() => setSlipUrl(null), []);
+  function openSlip(deposit) {
+    setSlipUrl({ deposit, title: `${deposit.customerName} · ${formatBaht(deposit.amount)} บาท` });
   }
 
   if (!depositsAvailable) {
@@ -491,13 +615,20 @@ export default function DepositPage({ branches = [], promos = [], procedures = [
             <input className="input" maxLength={300} value={form.note} onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))} placeholder="เช่น เวลาโอน / เลขอ้างอิง" />
           </label>
           <div style={{ fontSize: 13 }}>
-            สลิปการโอน * (บังคับ)
-            <input ref={fileRef} type="file" accept="image/*" style={{ display: "none" }} onChange={handlePickSlip} />
+            สลิปการโอน * (บังคับอย่างน้อย 1 ใบ แนบได้สูงสุด {MAX_DEPOSIT_SLIPS} ใบ)
+            <input ref={fileRef} type="file" accept="image/*" multiple style={{ display: "none" }} onChange={handlePickSlip} />
             <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 4, flexWrap: "wrap" }}>
-              <button type="button" className="btn btn-sm btn-secondary" onClick={() => fileRef.current?.click()}>{form.slipBase64 ? "เปลี่ยนรูปสลิป" : "📎 แนบสลิป"}</button>
-              {form.slipPreview
-                ? <img src={form.slipPreview} alt="สลิป" style={{ height: 80, borderRadius: 6, border: "1px solid var(--border)" }} />
-                : <span style={{ fontSize: 12, color: "#dc2626" }}>ยังไม่ได้แนบสลิป</span>}
+              {(form.slips || []).map((slip, i) => (
+                <div key={i} style={{ position: "relative" }}>
+                  <img src={slip.preview} alt={`สลิปใบที่ ${i + 1}`} style={{ height: 80, borderRadius: 6, border: "1px solid var(--border)", display: "block" }} />
+                  <button type="button" aria-label={`เอาสลิปใบที่ ${i + 1} ออก`} onClick={() => removeFormSlip(i)}
+                    style={{ position: "absolute", top: -8, right: -8, width: 24, height: 24, borderRadius: 12, border: "1px solid var(--border)", background: "var(--surface)", cursor: "pointer", lineHeight: "20px", padding: 0 }}>✕</button>
+                </div>
+              ))}
+              {(form.slips || []).length < MAX_DEPOSIT_SLIPS && (
+                <button type="button" className="btn btn-sm btn-secondary" onClick={() => fileRef.current?.click()}>{(form.slips || []).length ? "➕ เพิ่มสลิป" : "📎 แนบสลิป"}</button>
+              )}
+              {!(form.slips || []).length && <span style={{ fontSize: 12, color: "#dc2626" }}>ยังไม่ได้แนบสลิป</span>}
             </div>
           </div>
           <div style={{ fontSize: 12, color: "var(--text3)" }}>ผู้บันทึก: <b>{currentUser?.nickname || currentUser?.name}</b> (ใส่ให้อัตโนมัติ ใช้คิดค่าคอม)</div>
@@ -639,14 +770,7 @@ export default function DepositPage({ branches = [], promos = [], procedures = [
 
       {editing && <EditPromoModal deposit={editing} promos={promos} procedures={procedures} busy={isSaving} onClose={() => setEditing(null)} onConfirm={handleEditPromo} />}
       {cancelling && <CancelModal deposit={cancelling} busy={isSaving} onClose={() => setCancelling(null)} onConfirm={handleCancel} />}
-      {slipUrl && (
-        <Modal onClose={() => setSlipUrl(null)}>
-          <ModalHeader title={`สลิป · ${slipUrl.title}`} onClose={() => setSlipUrl(null)} />
-          <ModalBody>
-            <img src={slipUrl.url} alt="สลิปการโอน" style={{ maxWidth: "100%", display: "block", margin: "0 auto" }} />
-          </ModalBody>
-        </Modal>
-      )}
+      {slipUrl && <SlipModal deposit={slipUrl.deposit} title={slipUrl.title} token={token} onToast={onToast} onClose={closeSlip} />}
     </div>
   );
 }

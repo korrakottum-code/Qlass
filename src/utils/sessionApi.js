@@ -135,6 +135,13 @@ export function createSessionApi(invoke) {
     async fetchDepositSlipUrl(token, depositId) {
       return (await callSessionFunction({ action: "deposit_slip_url", token, depositId })).url;
     },
+    // สลิปทุกใบ { urls: [...], cancelled } — ใบแรกก่อน
+    fetchDepositSlipUrls(token, depositId) {
+      return callSessionFunction({ action: "deposit_slip_urls", token, depositId });
+    },
+    async addDepositSlip(token, depositId, slipBase64) {
+      return (await callSessionFunction({ action: "deposit_slip_add", token, depositId, slipBase64 })).slipCount;
+    },
     fetchDepositStats(token, { from = null, to = null, branchId = null } = {}) {
       return callSessionFunction({ action: "deposit_stats", token, from, to, branchId });
     },
