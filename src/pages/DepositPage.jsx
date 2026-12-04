@@ -11,10 +11,13 @@ import {
   DEPOSIT_PAGE_SIZE, MAX_SLIP_BYTES, MAX_DEPOSIT_SLIPS, validateDepositForm, depositBookingState, canBookDeposit,
   formatBaht, formatPhone, sumDepositStats, depositCommissionForRow, groupDepositStats, depositRecordedAt, summarizeDepositsByPromo,
 } from "../utils/deposits";
+import { exportDepositStats } from "../utils/exportService";
 import Modal, { ModalHeader, ModalBody } from "../components/Modal";
 
 // ช่วงด่วนของแท็บยอดรวม — ใช้ชุดเดียวกับหน้าตารางคิว/Export (utils/datePresets.js)
 const STATS_PRESET_KEYS = ["today", "yesterday", "last7", "thisWeek", "lastWeek", "monthToYesterday", "thisMonth", "lastMonth", "thisQuarter", "thisYear"];
+
+const STATS_LABELS = { staff: "คนบันทึก", promo: "โปร / หัตถการ", branch: "สาขา" };
 
 // สีใช้ธีมของแอป (ปุ่ม btn-primary/btn-secondary, ตาราง data-table, var(--green)) เหมือนหน้าอื่น — เจ้าของสั่ง ไม่ใช้ม่วง
 
@@ -444,7 +447,7 @@ export default function DepositPage({ branches = [], promos = [], procedures = [
     const { from, to } = statsRange;
     const [lo, hi] = from && to && from > to ? [to, from] : [from, to];
     fetchDepositStats(token, { from: lo || null, to: hi || null })
-      .then((data) => { if (alive) setStats(data); })
+      .then((data) => { if (alive) setStats({ ...data, range: { from: lo, to: hi } }); })
       .catch(async (err) => { if (alive) onToast?.("error", await explain(err)); });
     return () => { alive = false; };
   }, [tab, token, statsRange, onToast]);
@@ -550,9 +553,10 @@ export default function DepositPage({ branches = [], promos = [], procedures = [
   const cells = Array.isArray(stats?.cells) ? stats.cells : null;
   const statsBy = cells ? statsView.by : "staff";
   const statsFiltered = Boolean(cells && (statsView.branchId || statsView.promoName));
-  const statRows = cells && (statsBy !== "staff" || statsFiltered)
-    ? groupDepositStats(cells, statsBy, statsView, staff)
+  const statRowsBy = (by) => cells && (by !== "staff" || statsFiltered)
+    ? groupDepositStats(cells, by, statsView, staff)
     : (stats?.stats || []).map((r) => ({ ...r, key: r.staffId ?? "none", name: r.staffName || "—", commission: depositCommissionForRow(r, staff) }));
+  const statRows = statRowsBy(statsBy);
   const statSum = {
     ...sumDepositStats(statRows, staff),
     commission: statRows.reduce((sum, r) => Math.round((sum + (r.commission ?? 0)) * 100) / 100, 0),
@@ -563,6 +567,21 @@ export default function DepositPage({ branches = [], promos = [], procedures = [
     if (selected && !m.has(selected)) m.set(selected, idKey === "branchId" ? branches.find((b) => b.id === selected)?.name || "—" : selected);
     return [...m].sort((a, b) => String(a[1]).localeCompare(String(b[1]), "th"));
   };
+  // Excel: มุมที่กำลังดูอยู่เป็นชีตแรก ตามด้วยมุมอื่น — ช่วงวันในชื่อไฟล์ใช้ของข้อมูลที่โหลดมาจริง
+  function handleExportStats() {
+    const views = [["staff", "รายคน"], ["promo", "รายโปร"], ["branch", "รายสาขา"]]
+      .filter(([by]) => by === "staff" || cells)
+      .sort((a, b) => (b[0] === statsBy) - (a[0] === statsBy));
+    try {
+      exportDepositStats(
+        views.map(([by, name]) => ({ name, label: STATS_LABELS[by], rows: statRowsBy(by) })),
+        { ...stats.range, filters: cells ? [statsView.branchId && optionsOf("branchId", "branchName", statsView.branchId).find(([id]) => id === statsView.branchId)?.[1], statsView.promoName] : [] }
+      );
+    } catch (err) {
+      console.error("[deposits] export failed:", err);
+      onToast?.("error", "สร้างไฟล์ Excel ไม่สำเร็จ ลองใหม่อีกครั้ง");
+    }
+  }
   const th = { whiteSpace: "nowrap" };
   const td = {};
 
@@ -760,19 +779,22 @@ export default function DepositPage({ branches = [], promos = [], procedures = [
               </>
             )}
           </div>
-          {cells && (
-            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 12 }}>
-              <span style={{ fontSize: 12, color: "var(--text3)" }}>ดูแยกตาม</span>
-              {[["staff", "👤 คน"], ["promo", "🏷️ โปร"], ["branch", "🏥 สาขา"]].map(([key, label]) => (
-                <button key={key} className={`btn btn-sm ${statsBy === key ? "btn-primary" : "btn-secondary"}`} aria-pressed={statsBy === key} onClick={() => setStatsView((v) => ({ ...v, by: key }))}>{label}</button>
-              ))}
-            </div>
-          )}
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 12 }}>
+            {cells && (
+              <>
+                <span style={{ fontSize: 12, color: "var(--text3)" }}>ดูแยกตาม</span>
+                {[["staff", "👤 คน"], ["promo", "🏷️ โปร"], ["branch", "🏥 สาขา"]].map(([key, label]) => (
+                  <button key={key} className={`btn btn-sm ${statsBy === key ? "btn-primary" : "btn-secondary"}`} aria-pressed={statsBy === key} onClick={() => setStatsView((v) => ({ ...v, by: key }))}>{label}</button>
+                ))}
+              </>
+            )}
+            <button className="btn btn-sm btn-secondary" style={{ marginLeft: "auto" }} disabled={statRows.length === 0} onClick={handleExportStats}>📥 Export Excel</button>
+          </div>
           <div style={{ overflowX: "auto" }}>
             <table className="data-table" style={{ minWidth: 720 }}>
               <thead>
                 <tr>
-                  <th style={th}>{{ staff: "คนบันทึก", promo: "โปร / หัตถการ", branch: "สาขา" }[statsBy]}</th>
+                  <th style={th}>{STATS_LABELS[statsBy]}</th>
                   <th style={{ ...th, textAlign: "right" }}>บันทึกทั้งหมด</th>
                   <th style={{ ...th, textAlign: "right" }}>จองคิวแล้ว</th>
                   <th style={{ ...th, textAlign: "right" }}>ลูกค้ามาทำแล้ว</th>
