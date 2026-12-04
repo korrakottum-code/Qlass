@@ -130,6 +130,32 @@ export function sumDepositStats(rows, staffList = []) {
   }), { count: 0, amount: 0, bookedCount: 0, bookedAmount: 0, doneCount: 0, doneAmount: 0, commission: 0 });
 }
 
+const STAT_FIELDS = ["count", "amount", "bookedCount", "bookedAmount", "doneCount", "doneAmount"];
+const STAT_GROUPS = {
+  staff: (c) => [c.staffId, c.staffName],
+  promo: (c) => [c.promoName, c.promoName],
+  branch: (c) => [c.branchId, c.branchName],
+};
+
+/**
+ * รวมยอดย่อย (คน × สาขา × โปร จากเซิร์ฟเวอร์) ตามมุมที่เลือก: staff / promo / branch + กรองสาขา/โปรได้
+ * commission = 2% ของยอดที่แอดมินบันทึกในกลุ่มนั้น (null = ไม่มีใครในกลุ่มได้ค่าคอม)
+ */
+export function groupDepositStats(cells, by, { branchId = "", promoName = "" } = {}, staffList = []) {
+  const groups = new Map();
+  for (const c of cells || []) {
+    if ((branchId && c.branchId !== branchId) || (promoName && c.promoName !== promoName)) continue;
+    const [id, name] = STAT_GROUPS[by](c);
+    const g = groups.get(id) || { key: id ?? "none", name: name || "—", commissionBase: null, ...Object.fromEntries(STAT_FIELDS.map((f) => [f, 0])) };
+    for (const f of STAT_FIELDS) g[f] = Math.round((g[f] + Number(c[f] || 0)) * 100) / 100;
+    if (depositCommissionForRow(c, staffList) != null) g.commissionBase = (g.commissionBase ?? 0) + Number(c.amount || 0);
+    groups.set(id, g);
+  }
+  return [...groups.values()]
+    .map(({ commissionBase, ...g }) => ({ ...g, commission: commissionBase == null ? null : depositCommission(commissionBase) }))
+    .sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name, "th"));
+}
+
 /**
  * หลังบันทึกคิวสำเร็จ: ผูกกับรายการโอนไหม — ผูกเฉพาะคิวใหม่ (ไม่ใช่การแก้คิว) และเบอร์ตรงกับรายการโอน
  * (เซิร์ฟเวอร์ตรวจซ้ำอีกชั้น) กันผูกผิดคนถ้าพนักงานเปลี่ยนไปลงคิวลูกค้าคนอื่นในฟอร์มเดียวกัน

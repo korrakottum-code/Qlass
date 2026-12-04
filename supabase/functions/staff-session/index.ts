@@ -699,13 +699,19 @@ Deno.serve(async (req) => {
         const to = body.to == null ? null : validDay(body.to);
         if ((body.from != null && !from) || (body.to != null && !to) || (from && to && from > to)) return response({ error: "invalid_range" }, 400, origin);
         const all = depositAllStatsRoles.has(role);
-        const { data, error } = await supabase.rpc("deposit_stats_v1", {
+        const statsArgs = {
           p_from: from, p_to: to,
           p_branch_id: all && isUuidValue(body.branchId) ? body.branchId : null,
           p_recorder: all ? null : staffId,
-        });
+        };
+        // cells = ยอดต่อ คน × สาขา × โปร (ดูแยกตามโปร/สาขา) — อ่านไม่ได้ก็ยังส่งยอดรายคนตามเดิม หน้าเว็บซ่อนปุ่มแยกเอง
+        const [{ data, error }, breakdown] = await Promise.all([
+          supabase.rpc("deposit_stats_v1", statsArgs),
+          supabase.rpc("deposit_breakdown_v1", statsArgs),
+        ]);
         if (error) return fail(error);
-        return response({ stats: data, scope: all ? "all" : "self" }, 200, origin);
+        if (breakdown.error) console.error("deposit_breakdown_v1 failed", breakdown.error.message);
+        return response({ stats: data, cells: breakdown.error ? null : breakdown.data, scope: all ? "all" : "self" }, 200, origin);
       }
 
       if (!depositUseRoles.has(role) && !(body.action === "deposit_cancel" && depositCancelRoles.has(role))) {

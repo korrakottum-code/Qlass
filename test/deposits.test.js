@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import {
   phoneDigits, phonesMatch, validateDepositForm, depositBookingState, canBookDeposit,
   depositToBookingForm, sumDepositStats, shouldLinkDeposit, formatPhone,
-  DEPOSIT_COMMISSION_RATE, depositCommission, depositCommissionForRow,
+  DEPOSIT_COMMISSION_RATE, depositCommission, depositCommissionForRow, groupDepositStats,
 } from "../src/utils/deposits.js";
 import { ALL_ROLES, NAV_ITEMS } from "../src/utils/constants.js";
 
@@ -278,4 +278,32 @@ test("แก้โปร: ฟังก์ชันใหม่ปิดจาก
   assert.doesNotMatch(update, /amount|customer_name|customer_phone|branch_id\s*=|recorded_by/);
   const fn = readFileSync(new URL("../supabase/functions/staff-session/index.ts", import.meta.url), "utf8");
   assert.match(fn, /action === "deposit_update_promo"[\s\S]{0,600}p_branch_id: ownBranch/);
+});
+
+test("ยอดรวม: แยกตามคน/โปร/สาขา + กรอง และค่าคอมนับเฉพาะยอดที่แอดมินบันทึก", () => {
+  const staffList = [{ id: "a", role: "admin" }, { id: "c", role: "cashier" }];
+  const cell = (staffId, branchId, promoName, count, amount) => ({ staffId, staffName: staffId, branchId, branchName: branchId, promoName, count, amount, bookedCount: 1, bookedAmount: 100, doneCount: 0, doneAmount: 0 });
+  const cells = [cell("a", "b1", "P1", 2, 5980), cell("c", "b1", "P1", 1, 2990), cell("a", "b2", "P2", 1, 890), cell("c", "b2", "P3", 1, 500)];
+  const promo = groupDepositStats(cells, "promo", {}, staffList);
+  assert.deepEqual(promo.map((r) => [r.name, r.count, r.amount, r.commission]), [["P1", 3, 8970, 119.6], ["P2", 1, 890, 17.8], ["P3", 1, 500, null]]);
+  const branch = groupDepositStats(cells, "branch", { promoName: "P1" }, staffList);
+  assert.deepEqual(branch.map((r) => [r.name, r.count, r.bookedCount]), [["b1", 3, 2]]);
+  const people = groupDepositStats(cells, "staff", { branchId: "b2" }, staffList);
+  assert.deepEqual(people.map((r) => [r.name, r.amount, r.commission]), [["a", 890, 17.8], ["c", 500, null]]);
+  // ยอดรวมทุกมุมต้องเท่ากัน
+  for (const by of ["staff", "promo", "branch"]) {
+    const rows = groupDepositStats(cells, by, {}, staffList);
+    assert.equal(rows.reduce((n, r) => n + r.amount, 0), 10360);
+    assert.equal(Math.round(rows.reduce((n, r) => n + (r.commission ?? 0), 0) * 100) / 100, 137.4);
+  }
+  assert.deepEqual(groupDepositStats(null, "promo"), []);
+});
+
+test("deposit_breakdown_v1: ปิดจากคีย์หน้าเว็บ ไม่มีข้อมูลลูกค้า และล้มแล้วยอดรายคนยังส่งได้", () => {
+  const breakdown = read("../supabase/migrations/20261204120000_deposit_breakdown.sql").replace(/^\s*--.*$/gm, "");
+  assert.match(breakdown, /revoke all on function public\.deposit_breakdown_v1\(date, date, uuid, uuid\) from public, anon, authenticated;/);
+  assert.ok(!/customer_name|customer_phone|slip_path/.test(breakdown));
+  const edge = read("../supabase/functions/staff-session/index.ts");
+  assert.match(edge, /cells: breakdown\.error \? null : breakdown\.data/);
+  assert.match(edge, /supabase\.rpc\("deposit_breakdown_v1", statsArgs\)/);
 });
