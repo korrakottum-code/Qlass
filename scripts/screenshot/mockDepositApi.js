@@ -160,19 +160,28 @@ export async function fetchDepositStats(_t, { from = null, to = null } = {}) {
   const u = me();
   const all = ["superadmin", "head_admin", "ceo"].includes(u?.role);
   const per = new Map();
+  const cells = new Map();
   for (const d of deposits) {
     if (d.cancelledAt || (from && d.recordDate < from) || (to && d.recordDate > to)) continue;
     if (!all && d.recordedBy !== u?.id) continue;
     const s = qStatus(d);
-    const r = per.get(d.recordedBy) || { staffId: d.recordedBy, count: 0, amount: 0, bookedCount: 0, bookedAmount: 0, doneCount: 0, doneAmount: 0 };
-    r.count += 1; r.amount += d.amount;
-    if (isBooked(s)) { r.bookedCount += 1; r.bookedAmount += d.amount; }
-    if (s === "done") { r.doneCount += 1; r.doneAmount += d.amount; }
+    const zero = { staffId: d.recordedBy, count: 0, amount: 0, bookedCount: 0, bookedAmount: 0, doneCount: 0, doneAmount: 0 };
+    const promoName = d.promoName || d.procedureName || "ไม่ระบุโปร";
+    const cellKey = `${d.recordedBy}|${d.branchId}|${promoName}`;
+    const r = per.get(d.recordedBy) || { ...zero };
+    const c = cells.get(cellKey) || { ...zero, branchId: d.branchId, branchName: DB.branches.find((b) => b.id === d.branchId)?.name || "", promoName };
+    for (const x of [r, c]) {
+      x.count += 1; x.amount += d.amount;
+      if (isBooked(s)) { x.bookedCount += 1; x.bookedAmount += d.amount; }
+      if (s === "done") { x.doneCount += 1; x.doneAmount += d.amount; }
+    }
     per.set(d.recordedBy, r);
+    cells.set(cellKey, c);
   }
-  const stats = [...per.values()].map((r) => {
+  const withName = (r) => {
     const s = DB.staff.find((x) => x.id === r.staffId);
     return { ...r, staffName: s?.nickname || s?.name || "" };
-  }).sort((a, b) => b.amount - a.amount);
-  return { stats, scope: all ? "all" : "self" };
+  };
+  const stats = [...per.values()].map(withName).sort((a, b) => b.amount - a.amount);
+  return { stats, cells: [...cells.values()].map(withName), scope: all ? "all" : "self" };
 }

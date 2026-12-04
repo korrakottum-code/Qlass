@@ -1,4 +1,4 @@
-// ลูกค้าโอนแล้ว รอจองคิว — บันทึกการโอน (สลิปบังคับ) / รายชื่อ + ปุ่ม "เลือกวันที่" / ยอดรวมรายคนบันทึก
+// ลูกค้าโอนแล้ว รอจองคิว — บันทึกการโอน (สลิปบังคับ) / รายชื่อ + ปุ่ม "เลือกวันที่" / ยอดรวมบันทึก
 // ข้อมูลไม่อยู่ใน state ของ App.jsx (แบบเดียวกับคูปอง): ตารางปิดจากคีย์หน้าเว็บ ทุกอย่างผ่าน staff-session deposit_*
 // ปุ่ม "เลือกวันที่" ส่งรายการกลับไปให้ App.jsx เปิดฟอร์มบันทึกคิวเดิม แล้วผูกคิวกลับมาหลังบันทึกสำเร็จ
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
@@ -9,7 +9,7 @@ import { serverErrorCode } from "../utils/sessionApi";
 import { getServerSessionToken, depositsAvailable, listDeposits, createDeposit, updateDepositPromo, cancelDeposit, fetchDepositSlipUrl, fetchDepositSlipUrls, addDepositSlip, fetchDepositStats } from "../utils/depositApi";
 import {
   DEPOSIT_PAGE_SIZE, MAX_SLIP_BYTES, MAX_DEPOSIT_SLIPS, validateDepositForm, depositBookingState, canBookDeposit,
-  formatBaht, formatPhone, sumDepositStats, depositCommissionForRow, depositRecordedAt, summarizeDepositsByPromo,
+  formatBaht, formatPhone, sumDepositStats, depositCommissionForRow, groupDepositStats, depositRecordedAt, summarizeDepositsByPromo,
 } from "../utils/deposits";
 import Modal, { ModalHeader, ModalBody } from "../components/Modal";
 
@@ -285,7 +285,7 @@ function EditPromoModal({ deposit, promos, procedures, busy, onClose, onConfirm 
 const SUMMARY_PAGE = 200;
 const SUMMARY_MAX_PAGES = 10;
 function DepositDaySummary({ token, branchId, reloadKey, onToast }) {
-  // ตัวเลือกวันแบบเดียวกับแท็บยอดรวมรายคน/หน้าตารางคิว: ช่วงด่วน + จากวันที่/ถึงวันที่ (ค่าเริ่มต้น = วันนี้)
+  // ตัวเลือกวันแบบเดียวกับแท็บยอดรวม/หน้าตารางคิว: ช่วงด่วน + จากวันที่/ถึงวันที่ (ค่าเริ่มต้น = วันนี้)
   const presets = useMemo(() => pickDatePresets(STATS_PRESET_KEYS), []);
   const [range, setRange] = useState(() => { const t = getTodayStr(); return { from: t, to: t }; });
   const [lo, hi] = range.from && range.to && range.from > range.to ? [range.to, range.from] : [range.from, range.to];
@@ -369,7 +369,7 @@ function DepositDaySummary({ token, branchId, reloadKey, onToast }) {
             </div>
           )}
           {sum.count === 0 && <div style={{ fontSize: 12, color: "var(--text3)" }}>{isToday ? "ยังไม่มีรายการโอนของวันนี้" : "ไม่มีรายการโอนในช่วงนี้"}</div>}
-          {result.partial && <div style={{ fontSize: 11, color: "var(--warning, #d97706)", marginTop: 6 }}>รายการเยอะเกินไป สรุปนี้นับได้ไม่ครบ ดูแท็บยอดรวมรายคนแทน</div>}
+          {result.partial && <div style={{ fontSize: 11, color: "var(--warning, #d97706)", marginTop: 6 }}>รายการเยอะเกินไป สรุปนี้นับได้ไม่ครบ ดูแท็บยอดรวมแทน</div>}
         </>
       )}
     </div>
@@ -401,6 +401,7 @@ export default function DepositPage({ branches = [], promos = [], procedures = [
     return { from: m.start, to: m.end };
   });
   const [stats, setStats] = useState(null);
+  const [statsView, setStatsView] = useState({ by: "staff", branchId: "", promoName: "" });
   const statsPresets = useMemo(() => pickDatePresets(STATS_PRESET_KEYS), []);
   const activeStatsPreset = statsPresets.find((p) => p.start === statsRange.from && p.end === statsRange.to)?.key ?? "";
   const fileRef = useRef(null);
@@ -542,11 +543,26 @@ export default function DepositPage({ branches = [], promos = [], procedures = [
   }
 
   const tabs = isCeo
-    ? [["stats", "📊 ยอดรวมรายคน"]]
-    : [["list", "📋 รายชื่อลูกค้า"], ["new", "➕ บันทึกการโอน"], ["stats", statsAll ? "📊 ยอดรวมรายคน" : "📊 ยอดของฉัน"]];
+    ? [["stats", "📊 ยอดรวม"]]
+    : [["list", "📋 รายชื่อลูกค้า"], ["new", "➕ บันทึกการโอน"], ["stats", statsAll ? "📊 ยอดรวม" : "📊 ยอดของฉัน"]];
   const totalPages = Math.max(1, Math.ceil(list.total / DEPOSIT_PAGE_SIZE));
-  const statRows = stats?.stats || [];
-  const statSum = sumDepositStats(statRows, staff);
+  // ดูแยกตาม คน / โปร / สาขา — เซิร์ฟเวอร์รุ่นเก่าไม่ส่ง cells มา = แสดงรายคนตามเดิม ไม่มีปุ่มแยก
+  const cells = Array.isArray(stats?.cells) ? stats.cells : null;
+  const statsBy = cells ? statsView.by : "staff";
+  const statsFiltered = Boolean(cells && (statsView.branchId || statsView.promoName));
+  const statRows = cells && (statsBy !== "staff" || statsFiltered)
+    ? groupDepositStats(cells, statsBy, statsView, staff)
+    : (stats?.stats || []).map((r) => ({ ...r, key: r.staffId ?? "none", name: r.staffName || "—", commission: depositCommissionForRow(r, staff) }));
+  const statSum = {
+    ...sumDepositStats(statRows, staff),
+    commission: statRows.reduce((sum, r) => Math.round((sum + (r.commission ?? 0)) * 100) / 100, 0),
+  };
+  const optionsOf = (idKey, nameKey, selected) => {
+    const m = new Map((cells || []).map((c) => [c[idKey], c[nameKey]]));
+    // ตัวที่เลือกไว้ไม่มีในช่วงวันใหม่ — คงไว้ในรายการ ผู้ใช้จะได้เห็นว่ายังกรองอยู่
+    if (selected && !m.has(selected)) m.set(selected, idKey === "branchId" ? branches.find((b) => b.id === selected)?.name || "—" : selected);
+    return [...m].sort((a, b) => String(a[1]).localeCompare(String(b[1]), "th"));
+  };
   const th = { whiteSpace: "nowrap" };
   const td = {};
 
@@ -660,7 +676,7 @@ export default function DepositPage({ branches = [], promos = [], procedures = [
               <thead>
                 <tr>
                   <th style={th}>วันที่บันทึก</th><th style={th}>ชื่อ-นามสกุล</th><th style={th}>เบอร์โทร</th><th style={th}>สาขา</th>
-                  <th style={th}>หัตถการ</th><th style={th}>ยอดโอน</th><th style={th}>จองลงคิว</th><th style={th}></th>
+                  <th style={th}>หัตถการ</th><th style={{ ...th, textAlign: "right" }}>ยอดโอน</th><th style={th}>จองลงคิว</th><th style={th}></th>
                 </tr>
               </thead>
               <tbody>
@@ -725,27 +741,53 @@ export default function DepositPage({ branches = [], promos = [], procedures = [
               <label className="form-label">ถึงวันที่</label>
               <input type="date" value={statsRange.to} onChange={(e) => setStatsRange((r) => ({ ...r, to: e.target.value }))} />
             </div>
+            {cells && (
+              <>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label className="form-label">สาขา</label>
+                  <select value={statsView.branchId} onChange={(e) => setStatsView((v) => ({ ...v, branchId: e.target.value }))}>
+                    <option value="">ทุกสาขา</option>
+                    {optionsOf("branchId", "branchName", statsView.branchId).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+                  </select>
+                </div>
+                <div className="form-group" style={{ marginBottom: 0, maxWidth: 260 }}>
+                  <label className="form-label">โปร</label>
+                  <select value={statsView.promoName} onChange={(e) => setStatsView((v) => ({ ...v, promoName: e.target.value }))}>
+                    <option value="">ทุกโปร</option>
+                    {optionsOf("promoName", "promoName", statsView.promoName).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+                  </select>
+                </div>
+              </>
+            )}
           </div>
+          {cells && (
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 12 }}>
+              <span style={{ fontSize: 12, color: "var(--text3)" }}>ดูแยกตาม</span>
+              {[["staff", "👤 คน"], ["promo", "🏷️ โปร"], ["branch", "🏥 สาขา"]].map(([key, label]) => (
+                <button key={key} className={`btn btn-sm ${statsBy === key ? "btn-primary" : "btn-secondary"}`} aria-pressed={statsBy === key} onClick={() => setStatsView((v) => ({ ...v, by: key }))}>{label}</button>
+              ))}
+            </div>
+          )}
           <div style={{ overflowX: "auto" }}>
             <table className="data-table" style={{ minWidth: 720 }}>
               <thead>
                 <tr>
-                  <th style={th}>คนบันทึก</th>
-                  <th style={th}>บันทึกทั้งหมด</th>
-                  <th style={th}>จองคิวแล้ว</th>
-                  <th style={th}>ลูกค้ามาทำแล้ว</th>
-                  <th style={th}>ค่าคอม 2% (แอดมิน)</th>
+                  <th style={th}>{{ staff: "คนบันทึก", promo: "โปร / หัตถการ", branch: "สาขา" }[statsBy]}</th>
+                  <th style={{ ...th, textAlign: "right" }}>บันทึกทั้งหมด</th>
+                  <th style={{ ...th, textAlign: "right" }}>จองคิวแล้ว</th>
+                  <th style={{ ...th, textAlign: "right" }}>ลูกค้ามาทำแล้ว</th>
+                  <th style={{ ...th, textAlign: "right" }}>ค่าคอม 2% (แอดมิน)</th>
                 </tr>
               </thead>
               <tbody>
                 {statRows.map((r) => (
-                  <tr key={r.staffId}>
-                    <td style={td}>{r.staffName || "—"}</td>
+                  <tr key={r.key}>
+                    <td style={td}>{r.name}</td>
                     <td style={{ ...td, textAlign: "right" }}>{r.count} ราย · <b>{formatBaht(r.amount)}</b> บาท</td>
                     <td style={{ ...td, textAlign: "right" }}>{r.bookedCount} ราย · <b>{formatBaht(r.bookedAmount)}</b> บาท</td>
                     <td style={{ ...td, textAlign: "right" }}>{r.doneCount} ราย · <b>{formatBaht(r.doneAmount)}</b> บาท</td>
                     <td style={{ ...td, textAlign: "right", color: "var(--green)", fontWeight: 800 }}>
-                      {depositCommissionForRow(r, staff) == null ? <span style={{ color: "var(--text3)", fontWeight: 400 }}>—</span> : `${formatBaht(depositCommissionForRow(r, staff))} บาท`}
+                      {r.commission == null ? <span style={{ color: "var(--text3)", fontWeight: 400 }}>—</span> : `${formatBaht(r.commission)} บาท`}
                     </td>
                   </tr>
                 ))}
@@ -763,7 +805,7 @@ export default function DepositPage({ branches = [], promos = [], procedures = [
             </table>
           </div>
           <div style={{ fontSize: 12, color: "var(--text3)", marginTop: 8 }}>
-            ค่าคอม 2% ของยอด “บันทึกทั้งหมด” เฉพาะตำแหน่งแอดมิน ได้ทันทีที่บันทึกการโอน (ตำแหน่งอื่นขึ้น —) · ไม่นับรายการที่ยกเลิก/คืนเงิน (ยกเลิกทีหลัง = ค่าคอมรายการนั้นหายไปจากยอด) · “จองคิวแล้ว” ไม่นับคิวที่ถูกยกเลิก/ไม่มา · {stats?.scope === "self" ? "แสดงเฉพาะยอดที่คุณบันทึก" : "ทุกคนทุกสาขา"}
+            ค่าคอม 2% ของยอด “บันทึกทั้งหมด” เฉพาะตำแหน่งแอดมิน ได้ทันทีที่บันทึกการโอน (ตำแหน่งอื่นขึ้น —) · ไม่นับรายการที่ยกเลิก/คืนเงิน (ยกเลิกทีหลัง = ค่าคอมรายการนั้นหายไปจากยอด) · “จองคิวแล้ว” ไม่นับคิวที่ถูกยกเลิก/ไม่มา · {stats?.scope === "self" ? "แสดงเฉพาะยอดที่คุณบันทึก" : statsFiltered ? "เฉพาะสาขา/โปรที่เลือก" : "ทุกคนทุกสาขา"}
           </div>
         </div>
       )}
