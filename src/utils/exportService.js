@@ -1,5 +1,6 @@
 import { formatThaiDate, blockToTime, getTodayStr } from "./helpers";
 import { filterQueuesForExport } from "./exportFilters";
+import { depositStatsSheetRows } from "./deposits";
 import * as XLSX from "xlsx";
 
 // ═══════════════════════════════════════════════════════════
@@ -696,4 +697,20 @@ export function backupAllData({ queues, branches, rooms, procedures, promos, sta
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+}
+
+// ═══════════════════════════════════════════════════════════
+// ยอดรวม "ลูกค้าโอนแล้ว รอจองคิว" — ยอดรวมอย่างเดียว ไม่มีชื่อ/เบอร์ลูกค้า
+// sheets = [{ name, label, rows }] แถวชุดเดียวกับที่เห็นบนหน้าจอ
+// ═══════════════════════════════════════════════════════════
+
+export function exportDepositStats(sheets, { from, to, filters = [] } = {}) {
+  const wb = XLSX.utils.book_new();
+  sheets.forEach(({ name, label, rows }) => {
+    XLSX.utils.book_append_sheet(wb, buildStyledSheet(depositStatsSheetRows(label, rows), { numericCols: [1, 3, 5], currencyCols: [2, 4, 6, 7] }), name);
+  });
+  const range = !from && !to ? "ทุกวัน" : from === to ? from : `${from || "เริ่มต้น"}_${to || "ล่าสุด"}`;
+  // ชื่อโปรมี / หรืออักขระที่ตั้งชื่อไฟล์ไม่ได้
+  const suffix = filters.filter(Boolean).map((f) => `_${String(f).replace(/[\\/:*?"<>|]+/g, "-").slice(0, 50)}`).join("");
+  XLSX.writeFile(wb, `ยอดรวมลูกค้าโอนแล้ว_${range}${suffix}.xlsx`);
 }

@@ -156,6 +156,20 @@ export function groupDepositStats(cells, by, { branchId = "", promoName = "" } =
     .sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name, "th"));
 }
 
+/** แถวของไฟล์ Excel แท็บยอดรวม (หัวตาราง + ข้อมูล + แถวรวม) — จำนวนรายกับยอดเงินแยกคอลัมน์ ให้เอาไปบวกต่อได้ */
+export function depositStatsSheetRows(label, rows) {
+  const line = (name, r) => [name, r.count, r.amount, r.bookedCount, r.bookedAmount, r.doneCount, r.doneAmount, r.commission ?? ""];
+  const total = {
+    ...sumDepositStats(rows),
+    commission: rows.reduce((sum, r) => Math.round((sum + (r.commission ?? 0)) * 100) / 100, 0),
+  };
+  return [
+    [label, "บันทึกทั้งหมด (ราย)", "บันทึกทั้งหมด (บาท)", "จองคิวแล้ว (ราย)", "จองคิวแล้ว (บาท)", "ลูกค้ามาทำแล้ว (ราย)", "ลูกค้ามาทำแล้ว (บาท)", "ค่าคอม 2% แอดมิน (บาท)"],
+    ...rows.map((r) => line(r.name, r)),
+    ...(rows.length > 1 ? [line("รวม", total)] : []),
+  ];
+}
+
 /**
  * หลังบันทึกคิวสำเร็จ: ผูกกับรายการโอนไหม — ผูกเฉพาะคิวใหม่ (ไม่ใช่การแก้คิว) และเบอร์ตรงกับรายการโอน
  * (เซิร์ฟเวอร์ตรวจซ้ำอีกชั้น) กันผูกผิดคนถ้าพนักงานเปลี่ยนไปลงคิวลูกค้าคนอื่นในฟอร์มเดียวกัน

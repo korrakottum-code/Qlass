@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import {
   phoneDigits, phonesMatch, validateDepositForm, depositBookingState, canBookDeposit,
   depositToBookingForm, sumDepositStats, shouldLinkDeposit, formatPhone,
-  DEPOSIT_COMMISSION_RATE, depositCommission, depositCommissionForRow, groupDepositStats,
+  DEPOSIT_COMMISSION_RATE, depositCommission, depositCommissionForRow, groupDepositStats, depositStatsSheetRows,
 } from "../src/utils/deposits.js";
 import { ALL_ROLES, NAV_ITEMS } from "../src/utils/constants.js";
 
@@ -306,4 +306,17 @@ test("deposit_breakdown_v1: ปิดจากคีย์หน้าเว็�
   const edge = read("../supabase/functions/staff-session/index.ts");
   assert.match(edge, /cells: breakdown\.error \? null : breakdown\.data/);
   assert.match(edge, /supabase\.rpc\("deposit_breakdown_v1", statsArgs\)/);
+});
+
+test("แถว Excel ยอดรวม: จำนวน/บาทแยกคอลัมน์ มีแถวรวม คนที่ไม่ได้ค่าคอมเว้นว่าง", () => {
+  const row = (name, n, commission) => ({ name, count: n, amount: n * 100, bookedCount: 1, bookedAmount: 100, doneCount: 0, doneAmount: 0, commission });
+  const out = depositStatsSheetRows("คนบันทึก", [row("ก", 3, 6), row("ข", 2, null)]);
+  assert.equal(out[0][0], "คนบันทึก");
+  assert.deepEqual(out.slice(1), [
+    ["ก", 3, 300, 1, 100, 0, 0, 6],
+    ["ข", 2, 200, 1, 100, 0, 0, ""],
+    ["รวม", 5, 500, 2, 200, 0, 0, 6],
+  ]);
+  assert.ok(out.every((r) => r.length === out[0].length));
+  assert.equal(depositStatsSheetRows("สาขา", [row("ก", 1, null)]).length, 2, "แถวเดียวไม่ต้องมีแถวรวม");
 });
