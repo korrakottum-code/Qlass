@@ -3,11 +3,11 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 /**
  * API ภายนอก: ความจุและการใช้ห้องแยกสาขา แยกประเภทห้อง M/T/N (read-only)
  *
- * GET /functions/v1/external-room-stats?since=2026-11-01&until=2026-11-30
+ * GET /functions/v1/external-room-stats?since=2026-11-22&until=2026-12-05
  * Header: Authorization: Bearer <QLASS_EXTERNAL_API_KEY>
  *
  * คัดลอกโครงจาก external-queue-stats ทั้งหมด (คีย์เดียวกัน fail closed เหมือนกัน ไม่มี CORS)
- * ต่างกันแค่เรียก RPC public.external_room_stats และจำกัดช่วงไม่เกิน 31 วัน
+ * ต่างกันแค่เรียก RPC public.external_room_stats และจำกัดช่วงไม่เกิน 14 วัน (30 วันใช้ 4-5 วินาทีบน production)
  * เพราะต้องคำนวณทุกช่อง 5 นาทีของทุกเตียง ช่วงยาวจะกินแรงฐานข้อมูล
  *
  * ผู้ใช้: แงว (บอทไลน์ทีมการตลาด) ตอบผู้บริหารว่าสาขาไหนห้องแพทย์แน่น ห้องทรีตเมนต์ว่าง
@@ -23,7 +23,7 @@ const MIN_KEY_LENGTH = 32;
 const externalApiKey = (Deno.env.get("QLASS_EXTERNAL_API_KEY") ?? "").trim();
 const externalApiKeyReady = externalApiKey.length >= MIN_KEY_LENGTH;
 
-const MAX_RANGE_DAYS = 31;
+const MAX_RANGE_DAYS = 14;
 
 const supabase = createClient(supabaseUrl, serviceRoleKey, {
   auth: { persistSession: false, autoRefreshToken: false },
