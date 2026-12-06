@@ -13,6 +13,12 @@ const sql = readFileSync(
   "utf8"
 );
 const sqlCode = sql.replace(/--.*$/gm, "");
+// migration ล่าสุดของฟังก์ชันนี้ (create or replace ทับตัวแรก) — เปลี่ยนแค่เพดานช่วงวันที่
+const sqlLatest = readFileSync(
+  new URL("../supabase/migrations/20261206130000_external_room_stats_14_days.sql", import.meta.url),
+  "utf8"
+);
+const sqlLatestCode = sqlLatest.replace(/--.*$/gm, "");
 
 const FORBIDDEN_COLUMNS = ["name", "phone", "note", "status_note", "price", "recorded_by", "id"];
 
@@ -40,9 +46,16 @@ test("RPC เป็น security definer ล็อก search_path และให
   assert.match(sql, /grant execute on function public\.external_room_stats\(date, date\) to service_role;/);
 });
 
-test("SQL กันช่วงเกิน 31 วันเอง ไม่พึ่ง Edge Function อย่างเดียว", () => {
-  assert.match(sqlCode, /p_until - p_since <= 30/);
-  assert.match(sqlCode, /'range_invalid'/);
+test("SQL ตัวล่าสุดกันช่วงเกิน 14 วันเอง ไม่พึ่ง Edge Function อย่างเดียว", () => {
+  assert.match(sqlLatestCode, /p_until - p_since <= 13/);
+  assert.ok(!/p_until - p_since <= 30/.test(sqlLatestCode));
+  assert.match(sqlLatestCode, /'range_invalid'/);
+});
+
+test("migration เพดาน 14 วันเปลี่ยนแค่ตัวเลขเพดาน ตรรกะอื่นเหมือนตัวแรกทุกบรรทัด", () => {
+  const body = (code) => code.slice(code.indexOf("create or replace function")).replace(/\s+/g, " ").trim();
+  const first = body(sqlCode).replace(/<= 30/g, "<= 13").replace(/> 30/g, "> 13");
+  assert.equal(body(sqlLatestCode), first);
 });
 
 test("กติกาความจุตรงกับหน้าคิวว่าง (capacity.js)", () => {
@@ -66,9 +79,9 @@ test("Edge Function ใช้คีย์และการตรวจแบบ
   assert.ok(!/Access-Control-Allow-Origin/.test(fnCode));
 });
 
-test("Edge Function รับเฉพาะ GET จำกัด 31 วัน อ่านอย่างเดียว และไม่ส่ง error ดิบ", () => {
+test("Edge Function รับเฉพาะ GET จำกัด 14 วัน อ่านอย่างเดียว และไม่ส่ง error ดิบ", () => {
   assert.match(fn, /if \(req\.method !== "GET"\) return response\(\{ error: "method_not_allowed" \}, 405\);/);
-  assert.match(fn, /const MAX_RANGE_DAYS = 31;/);
+  assert.match(fn, /const MAX_RANGE_DAYS = 14;/);
   assert.match(fn, /supabase\.rpc\("external_room_stats"/);
   for (const write of [".insert(", ".update(", ".upsert(", ".delete("]) assert.ok(!fnCode.includes(write));
   assert.match(fn, /return response\(\{ error: "query_failed" \}, 500\);/);
