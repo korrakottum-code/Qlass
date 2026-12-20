@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { mergeSnapshot } from "../src/utils/mergeSnapshot.js";
+import { createPeriodicRefreshController, CATCH_UP_MARGIN_MS } from "../src/utils/realtimeCatchUp.js";
 import { retryLoad, retryDelay, RETRY_MAX_MS } from "../src/utils/retryLoad.js";
 
 const sleep = async () => {};
@@ -58,4 +60,32 @@ test("App: เด้งออกจากระบบเฉพาะเมื่
 
 test("App: เปิดคิวจากผลค้นหาต้องใส่คิวเข้าเครื่องก่อนแก้/เลื่อน", () => {
   assert.equal((app.match(/ensureQueueInState\(q\);/g) || []).length, 4);
+});
+
+test("หมดเวลา = ยกเลิกคำขอเดิมจริง", async () => {
+  const signals = [];
+  await retryLoad((signal) => { signals.push(signal); return signals.length === 1 ? new Promise(() => {}) : "ok"; }, { sleep, timeouts: [10, 1000] });
+  assert.equal(signals[0].aborted, true);
+  assert.equal(signals[1].aborted, false);
+});
+
+test("mergeSnapshot: ของที่ Realtime ส่งมาระหว่างโหลดชนะ ของที่ลบไม่โผล่กลับ ไม่มีแถวซ้ำ", () => {
+  const out = mergeSnapshot(
+    [{ id: "a", v: "live" }, { id: "new", v: "live" }],
+    [{ id: "a", v: "old" }, { id: "b", v: "old" }, { id: "gone", v: "old" }],
+    new Set(["gone"]),
+  );
+  assert.deepEqual(out, [{ id: "a", v: "live" }, { id: "b", v: "old" }, { id: "new", v: "live" }]);
+  assert.deepEqual(mergeSnapshot([], null), []);
+});
+
+test("โหลดลากยาว: ตัวดึงเป็นระยะตามตั้งแต่จุดเริ่มโหลด ไม่ใช่จุดที่โหลดเสร็จ", () => {
+  const c = createPeriodicRefreshController({ run: async () => null, now: () => 10_000_000, setTimer: () => 1, clearTimer: () => {} });
+  c.setReady(true, 4_000_000);
+  assert.equal(c._state().watermarkMs, 4_000_000 - CATCH_UP_MARGIN_MS);
+  assert.equal(c._state().lastSuccessAt, 4_000_000);
+});
+
+test("App: แถวที่รู้ว่าถูกลบแล้วต้องไม่ถูกใส่กลับจากผลค้นหา", () => {
+  assert.match(app, /if \(q\?\.id && !deletedQueueIdsRef\.current\.has\(q\.id\)\) setQueues/);
 });

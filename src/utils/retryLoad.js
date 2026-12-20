@@ -24,17 +24,23 @@ export function retryDelay(attempt, random = Math.random, maxDelayMs = RETRY_MAX
   return Math.round(ceiling * (0.5 + random() * 0.5));
 }
 
-function withTimeout(promise, ms) {
+// หมดเวลา = ยกเลิกคำขอเดิมด้วย ไม่งั้นเน็ตช้าจะโหลดของเก่าที่ทิ้งแล้วแย่งกับรอบใหม่
+function withTimeout(run, ms) {
+  const controller = typeof AbortController === "undefined" ? null : new AbortController();
+  const promise = Promise.resolve(run(controller?.signal));
   if (!ms) return promise;
   let timer;
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`load attempt timed out after ${ms}ms`)), ms);
+    timer = setTimeout(() => {
+      reject(new Error(`load attempt timed out after ${ms}ms`));
+      controller?.abort();
+    }, ms);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 /**
- * เรียก fn จนสำเร็จ หรือครบ maxAttempts แล้วโยน error ตัวสุดท้าย
+ * เรียก fn(signal) จนสำเร็จ หรือครบ maxAttempts แล้วโยน error ตัวสุดท้าย
  *   timeouts    — เวลาสูงสุดต่อรอบ (รอบเกินลิสต์ใช้ค่าท้าย); null = ไม่จำกัด (ใช้เมื่อ fn คุมเวลาข้างในเอง)
  *   maxDelayMs  — เพดานช่วงพัก (งานเบื้องหลังใช้ยาวขึ้น ไม่ซ้ำเติมฐานข้อมูลตอนล่ม)
  *   shouldRetry — false = error นี้ลองใหม่ก็ไม่หาย โยนออกเลย
@@ -48,7 +54,7 @@ export async function retryLoad(fn, {
   for (let attempt = 0; ; attempt += 1) {
     try {
       const ms = timeouts ? timeouts[Math.min(attempt, timeouts.length - 1)] : null;
-      return await withTimeout(Promise.resolve(fn()), ms);
+      return await withTimeout(fn, ms);
     } catch (error) {
       onError(error, attempt);
       if (attempt + 1 >= maxAttempts || isCancelled() || !shouldRetry(error)) throw error;

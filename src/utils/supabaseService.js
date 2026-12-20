@@ -561,25 +561,24 @@ export function mapRoomScheduleRow(s) {
   };
 }
 
-// หน้าเดียวล้มไม่ควรทำให้ทั้งก้อนเริ่มใหม่ — ลองซ้ำเฉพาะหน้านั้นก่อน
-// (หลายครั้งพอสมควร: ถ้ายอมแพ้เร็ว ผู้เรียกจะเริ่มทั้งก้อนใหม่ = ดึงหน้าที่ได้แล้วซ้ำ ยิ่งซ้ำเติมฐานข้อมูลตอนช้า)
+// หน้าเดียวล้ม = ลองซ้ำเฉพาะหน้านั้น หน้าที่ได้แล้วไม่โหลดซ้ำ (เริ่มทั้งก้อนใหม่ = ซ้ำเติมฐานข้อมูลตอนช้า)
+// retry: ตัวเลือกของ retryLoad — ผู้เรียกที่ต้องได้ครบส่ง { maxAttempts: Infinity, isCancelled } มา
 const PAGE_ATTEMPTS = 6;
-const loadPage = (makeQuery) => retryLoad(async () => {
-  const res = await makeQuery();
+const loadPage = (makeQuery, retry, check) => retryLoad(async (signal) => {
+  const query = makeQuery();
+  const res = await (signal ? query.abortSignal(signal) : query);
   if (res.error) throw res.error;
+  check?.(res);
   return res;
-}, { maxAttempts: PAGE_ATTEMPTS });
+}, { maxAttempts: PAGE_ATTEMPTS, ...retry });
 // ไม่ได้ตัวเลขกลับมา ≠ ไม่มีข้อมูล — ถ้าปล่อยผ่านเป็น 0 แอปจะเปิดมาแบบว่างเปล่า
-const loadCount = (makeQuery) => loadPage(async () => {
-  const res = await makeQuery();
-  if (!res.error && !Number.isInteger(res.count)) throw new Error("count missing from response");
-  return res;
+const loadCount = (makeQuery, retry) => loadPage(makeQuery, retry, (res) => {
+  if (!Number.isInteger(res.count)) throw new Error("count missing from response");
 });
 
 // sinceDate: เฉพาะวันที่ >= sinceDate (ตอนเปิดแอป) · beforeDate: เฉพาะที่เก่ากว่า (ตามมาเบื้องหลัง)
 // ไม่ส่งอะไร = ทั้งตาราง
-export async function fetchRoomSchedules({ sinceDate = null, beforeDate = null } = {}) {
-  const PAGE_SIZE = 1000;
+export async function fetchRoomSchedules({ sinceDate = null, beforeDate = null, retry } = {}) {
   const scoped = (q) => {
     // date ว่าง = "ใช้ทุกวัน" ต้องมากับก้อนแรกเสมอ ไม่งั้นเตียงที่ปิดไว้จะดูเหมือนเปิด
     if (sinceDate) q = q.or(`date.gte.${sinceDate},date.is.null`);
@@ -589,38 +588,21 @@ export async function fetchRoomSchedules({ sinceDate = null, beforeDate = null }
 
   const { count } = await loadCount(() => scoped(supabase
     .from("room_schedules")
-    .select("*", { count: "exact", head: true })));
+    .select("*", { count: "exact", head: true })), retry);
   if (!count) return [];
 
-  let allData;
-  if (sinceDate) {
-    // ก้อนเล็ก (~9 หน้า) ยิงพร้อมกันได้
-    const numPages = Math.ceil(count / PAGE_SIZE);
-    const results = await Promise.all(Array.from({ length: numPages }, (_, i) => loadPage(() => scoped(supabase
-      .from("room_schedules")
-      .select("*"))
-      .order("created_at", { ascending: true })
-      // created_at ซ้ำกันได้ (บันทึกทั้งเดือนทีเดียว) ไม่มีตัวตัดสิน = แถวหาย/ซ้ำข้ามหน้า
-      .order("id", { ascending: true })
-      .range(i * PAGE_SIZE, (i + 1) * PAGE_SIZE - 1))));
-    allData = results.flatMap((r) => r.data || []);
-  } else {
-    // ก้อนใหญ่ (หลายหมื่นแถว) เดิน keyset บน id ทีละ 4 — OFFSET ต้องเรียงทั้งตารางใหม่ทุกหน้า (~1.2 วิ/หน้า)
-    const { rows, complete, errors } = await fetchAllByUuidRanges(async (afterId, upperInclusive, pageSize) => {
-      const { data } = await loadPage(() => scoped(supabase.from("room_schedules").select("*"))
-        .gt("id", afterId).lte("id", upperInclusive)
-        .order("id", { ascending: true }).limit(pageSize));
-      return data || [];
-    }, { pageSize: PAGE_SIZE, expectedCount: count });
-    if (!complete) throw errors[0];
-    allData = rows;
-  }
+  // เดิน keyset บน id ทีละ 4 คำขอ — OFFSET ต้องเรียงทั้งตารางใหม่ทุกหน้า (~1.2 วิ/หน้า) และถ้ามีคนลบแถว
+  // ระหว่างที่หน้าใดหน้าหนึ่งกำลังลองใหม่ แถวจะเลื่อนข้ามหน้าจนหาย
+  const { rows, complete, errors } = await fetchAllByUuidRanges(async (afterId, upperInclusive, pageSize) => {
+    const { data } = await loadPage(() => scoped(supabase.from("room_schedules").select("*"))
+      .gt("id", afterId).lte("id", upperInclusive)
+      .order("id", { ascending: true }).limit(pageSize), retry);
+    return data || [];
+  }, { pageSize: HISTORY_PAGE_SIZE, expectedCount: count });
+  if (!complete) throw errors[0];
 
-  const unique = Array.from(new Map(allData.map((s) => [s.id, s])).values());
   // ลำดับเดิม (เก่า→ใหม่) — ผู้ใช้บางจุดหยิบแถวแรกที่เจอ
-  unique.sort(byCreatedAtThenId);
-
-  return unique.map(mapRoomScheduleRow);
+  return rows.sort(byCreatedAtThenId).map(mapRoomScheduleRow);
 }
 
 function byCreatedAtThenId(a, b) {
@@ -853,12 +835,12 @@ export function mapQueueRow(q) {
 // ข้ามเส้นเมื่อไหร่ก็ใช้ keyset แทน — วัดแล้วได้แถวตรงกันทุกแถว ช้ากว่าเดิม ~0.5s)
 const LARGE_RANGE_ROWS = 70000;
 
-async function fetchQueuesByDateKeyset(sinceDate, untilDate, expectedCount) {
+async function fetchQueuesByDateKeyset(sinceDate, untilDate, expectedCount, retry) {
   // ขอบจริงของข้อมูลในช่วง (index date — เร็ว) จะได้ไม่แตกช่วงว่างจาก "2000-01-01" หรือขอบบนที่ไม่จำกัด
   const edge = async (ascending) => {
     let q = supabase.from("queues").select("date").gte("date", sinceDate);
     if (untilDate) q = q.lte("date", untilDate);
-    const { data } = await loadPage(() => q.order("date", { ascending }).limit(1));
+    const { data } = await loadPage(() => q.order("date", { ascending }).limit(1), retry);
     return data?.[0]?.date ?? null;
   };
   const [first, last] = await Promise.all([edge(true), edge(false)]);
@@ -870,7 +852,7 @@ async function fetchQueuesByDateKeyset(sinceDate, untilDate, expectedCount) {
       let q = supabase.from("queues").select("*").gte("date", from).lte("date", cursor ? cursor.date : to);
       if (cursor) q = q.or(`date.lt.${cursor.date},id.gt.${cursor.id}`);
       return q.order("date", { ascending: false }).order("id", { ascending: true }).limit(pageSize);
-    });
+    }, retry);
     return data || [];
   };
   return fetchAllByDateSegments(fetchPage, buildDateSegments(first, last, { today }), { expectedCount });
@@ -882,8 +864,9 @@ export async function fetchQueues(opts = {}) {
   //   ถ้าไม่ส่ง sinceDate = โหลดทั้งตาราง (ใช้เฉพาะปุ่ม Backup)
   // allowPartial: ถ้า true และบางส่วนล้ม จะคืนของที่ได้ + แจ้ง onResult({ complete:false })
   // onResult({ complete, errors, rowCount }): callback รายงานความครบถ้วน — ถูกเรียกทุก path
-  // keyset: true = บังคับเดิน keyset แม้ช่วงเล็ก (ก้อนย้อนหลังที่ตามมาเบื้องหลัง — ยิงพร้อมกันไม่เกิน 8 ไม่แย่งคนกำลังใช้)
-  const { sinceDate = null, untilDate = null, allowPartial = false, onResult = null, keyset = false } = opts;
+  // keyset: true = บังคับเดิน keyset แม้ช่วงเล็ก (ตอนเปิดแอป/ย้อนหลัง — ยิงพร้อมกันไม่เกิน 8 และแถวไม่เลื่อนหายข้ามหน้า)
+  // retry: ตัวเลือกลองใหม่รายหน้า (ดู loadPage)
+  const { sinceDate = null, untilDate = null, allowPartial = false, onResult = null, keyset = false, retry } = opts;
   const report = (r) => { if (typeof onResult === "function") onResult(r); };
 
   let rows;
@@ -898,12 +881,12 @@ export async function fetchQueues(opts = {}) {
       let countQ = supabase.from("queues").select("*", { count: "exact", head: true }).gte("date", sinceDate);
       if (untilDate) countQ = countQ.lte("date", untilDate);
       return countQ;
-    });
+    }, retry);
     if (!count) { report({ complete: true, errors: [], rowCount: 0 }); return []; }
     if (keyset || count > LARGE_RANGE_ROWS) {
       // ช่วงใหญ่ (ย้อนหลังหลายเดือน) — OFFSET ลึก + ยิงทุกหน้าพร้อมกันทำ statement timeout (3 พ.ย. 2569)
       // เดิน keyset ตาม (date desc, id) ทีละช่วง 2 วัน พร้อมกันไม่เกิน 8 ช่วง ดู queueHistoryPagination.js
-      ({ rows, complete, errors } = await fetchQueuesByDateKeyset(sinceDate, untilDate, count));
+      ({ rows, complete, errors } = await fetchQueuesByDateKeyset(sinceDate, untilDate, count, retry));
       if (!complete && !allowPartial) {
         report({ complete, errors, rowCount: rows.length });
         throw errors[0];
@@ -919,7 +902,7 @@ export async function fetchQueues(opts = {}) {
         .order("time_block", { ascending: true, nullsFirst: false })
         .order("id", { ascending: true })
         .range(i * PAGE_SIZE, (i + 1) * PAGE_SIZE - 1);
-    })));
+    }, retry)));
     // แต่ละหน้าเป็นคนละ snapshot — ถ้ามีคน INSERT ระหว่างยิง แถวอาจเลื่อนไปโผล่ 2 หน้า → dedupe ด้วย id
     // (keyset ใน Phase 2b ไม่มีปัญหานี้เพราะช่วง id ไม่ทับกัน)
     const byId = new Map();

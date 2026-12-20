@@ -227,7 +227,7 @@ test("App.jsx: รอบเป็นระยะข้ามเมื่อม�
   assert.match(block, /skipIfBusy: true, quiet: true/);
   assert.match(block, /document\.addEventListener\("visibilitychange", onVisibilityChange\);/);
   assert.match(block, /periodic\.dispose\(\);\s*document\.removeEventListener\("visibilitychange", onVisibilityChange\);/);
-  assert.match(app, /periodicRefreshRef\.current\?\.setReady\(isDataReady\)/);
+  assert.match(app, /periodicRefreshRef\.current\?\.setReady\(isDataReady, coreLoadStartedAtRef\.current\)/);
 });
 
 test("App.jsx: รอบเป็นระยะไม่แจ้งผู้ใช้เมื่อล้มเหลว (ใช้ runQueueCatchUp ที่เงียบอยู่แล้ว)", () => {

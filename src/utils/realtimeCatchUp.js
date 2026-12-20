@@ -235,13 +235,16 @@ export function createPeriodicRefreshController({
   }
 
   return {
-    setReady(value) {
+    // loadStartedAt: เวลาที่เริ่มโหลดข้อมูลหลัก — ถ้าโหลดลากยาว (ลองใหม่หลายรอบ/เครื่องหลับ) ของที่เปลี่ยนระหว่างนั้นไม่อยู่ใน
+    // ข้อมูลที่โหลดมา ต้องตามตั้งแต่จุดเริ่มโหลด ไม่ใช่จุดที่โหลดเสร็จ
+    setReady(value, loadStartedAt = null) {
       const next = !!value;
       if (next && !ready) {
         // เริ่มนับจากตอนโหลดข้อมูลหลักเสร็จ: ของก่อนหน้านี้อยู่ในข้อมูลที่เพิ่งโหลดแล้ว (เผื่อนาฬิกาเครื่องเพี้ยน marginMs)
         const t = now();
-        watermarkMs = t - marginMs;
-        lastSuccessAt = t;
+        const from = Number.isFinite(loadStartedAt) ? Math.min(loadStartedAt, t) : t;
+        watermarkMs = from - marginMs;
+        lastSuccessAt = from;
         lastAttemptAt = t;
         failures = 0;
       }
