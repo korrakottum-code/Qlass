@@ -300,7 +300,11 @@ export default function App() {
         ]);
         if (cancelled) return;
         // โหลดลากยาว (เน็ตหลุด/เครื่องหลับกลางทาง) ตารางเตียงที่ได้มาอาจเก่าแล้ว และไม่มีตัวตามเก็บแบบคิว → ดึงใหม่ก่อนเข้า
-        const scheduleData = Date.now() - coreLoadStartedAtRef.current > SLOW_CORE_LOAD_MS ? await loadSchedules() : firstSchedules;
+        let scheduleData = firstSchedules;
+        if (Date.now() - coreLoadStartedAtRef.current > SLOW_CORE_LOAD_MS) {
+          setRoomSchedules([]); // ของที่ Realtime ส่งมาก่อนดึงใหม่อาจเก่ากว่า (เน็ตหลุดคั่นกลาง) เก็บเฉพาะที่มาหลังจากนี้
+          scheduleData = await loadSchedules();
+        }
         if (cancelled) return;
         const ticketData = enter(ticketBox);
         setBranches(branchData || []);

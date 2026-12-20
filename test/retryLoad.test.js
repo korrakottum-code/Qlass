@@ -89,3 +89,9 @@ test("โหลดลากยาว: ตัวดึงเป็นระยะ
 test("App: แถวที่รู้ว่าถูกลบแล้วต้องไม่ถูกใส่กลับจากผลค้นหา", () => {
   assert.match(app, /if \(q\?\.id && !deletedQueueIdsRef\.current\.has\(q\.id\)\) setQueues/);
 });
+
+test("ปี 5 หลักแถวเดียวต้องไม่ทำให้เปิดแอปไม่ขึ้น: ทุกคำขอตามวันที่ถูกตัดที่ปี 9999", () => {
+  const src = readFileSync(new URL("../src/utils/supabaseService.js", import.meta.url), "utf8");
+  assert.match(src, /const untilDate = opts\.untilDate \|\| MAX_QUEUE_DATE;/);
+  assert.match(src, /gte\("date", sinceDate\)\.lte\("date", untilDate\)\.order\("date", \{ ascending \}\)/);
+});

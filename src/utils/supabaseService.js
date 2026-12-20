@@ -834,13 +834,14 @@ export function mapQueueRow(q) {
 // เกินนี้ = ช่วงใหญ่ → keyset ตามวัน (เปิดแอป 30 วัน+ล่วงหน้า ≈ 67,000 แถว ณ 4 พ.ย. 2569 ยังอยู่ใต้เส้นนี้;
 // ข้ามเส้นเมื่อไหร่ก็ใช้ keyset แทน — วัดแล้วได้แถวตรงกันทุกแถว ช้ากว่าเดิม ~0.5s)
 const LARGE_RANGE_ROWS = 70000;
+// ปีพิมพ์ผิดเป็น 5 หลัก ("12026-…") เทียบแบบตัวอักษรแล้วเรียงผิด — แถวเดียวทำให้แบ่งช่วงวันไม่ได้และเปิดแอปไม่ขึ้นทุกเครื่อง
+const MAX_QUEUE_DATE = "9999-12-31";
 
 async function fetchQueuesByDateKeyset(sinceDate, untilDate, expectedCount, retry) {
   // ขอบจริงของข้อมูลในช่วง (index date — เร็ว) จะได้ไม่แตกช่วงว่างจาก "2000-01-01" หรือขอบบนที่ไม่จำกัด
   const edge = async (ascending) => {
-    let q = supabase.from("queues").select("date").gte("date", sinceDate);
-    if (untilDate) q = q.lte("date", untilDate);
-    const { data } = await loadPage(() => q.order("date", { ascending }).limit(1), retry);
+    const { data } = await loadPage(() => supabase.from("queues").select("date")
+      .gte("date", sinceDate).lte("date", untilDate).order("date", { ascending }).limit(1), retry);
     return data?.[0]?.date ?? null;
   };
   const [first, last] = await Promise.all([edge(true), edge(false)]);
@@ -866,7 +867,8 @@ export async function fetchQueues(opts = {}) {
   // onResult({ complete, errors, rowCount }): callback รายงานความครบถ้วน — ถูกเรียกทุก path
   // keyset: true = บังคับเดิน keyset แม้ช่วงเล็ก (ตอนเปิดแอป/ย้อนหลัง — ยิงพร้อมกันไม่เกิน 8 และแถวไม่เลื่อนหายข้ามหน้า)
   // retry: ตัวเลือกลองใหม่รายหน้า (ดู loadPage)
-  const { sinceDate = null, untilDate = null, allowPartial = false, onResult = null, keyset = false, retry } = opts;
+  const { sinceDate = null, allowPartial = false, onResult = null, keyset = false, retry } = opts;
+  const untilDate = opts.untilDate || MAX_QUEUE_DATE;
   const report = (r) => { if (typeof onResult === "function") onResult(r); };
 
   let rows;
@@ -877,11 +879,8 @@ export async function fetchQueues(opts = {}) {
     // ─── Phase 2a: กรองตามวันที่ → ใช้ index date เดิม (ไม่เคย timeout; keyset-by-id ทำช้าลง 5 เท่า) ───
     // เพิ่ม tiebreaker id ให้ลำดับคงที่ข้ามหน้า (เดิมไม่มี → OFFSET ทำแถวซ้ำ/หายได้)
     const PAGE_SIZE = 1000;
-    const { count } = await loadCount(() => {
-      let countQ = supabase.from("queues").select("*", { count: "exact", head: true }).gte("date", sinceDate);
-      if (untilDate) countQ = countQ.lte("date", untilDate);
-      return countQ;
-    }, retry);
+    const { count } = await loadCount(() => supabase.from("queues")
+      .select("*", { count: "exact", head: true }).gte("date", sinceDate).lte("date", untilDate), retry);
     if (!count) { report({ complete: true, errors: [], rowCount: 0 }); return []; }
     if (keyset || count > LARGE_RANGE_ROWS) {
       // ช่วงใหญ่ (ย้อนหลังหลายเดือน) — OFFSET ลึก + ยิงทุกหน้าพร้อมกันทำ statement timeout (3 พ.ย. 2569)
@@ -894,15 +893,12 @@ export async function fetchQueues(opts = {}) {
     } else {
     // ช่วงเล็ก (เปิดแอป 30 วัน ~67 หน้า) ใช้ทางเดิมที่ใช้มาตลอดและไม่เคย timeout — จำนวนหน้าถูกจำกัดด้วย LARGE_RANGE_ROWS
     const numPages = Math.ceil(count / PAGE_SIZE);
-    const results = await Promise.all(Array.from({ length: numPages }, (_, i) => loadPage(() => {
-      let q = supabase.from("queues").select("*").gte("date", sinceDate);
-      if (untilDate) q = q.lte("date", untilDate);
-      return q
-        .order("date", { ascending: false })
-        .order("time_block", { ascending: true, nullsFirst: false })
-        .order("id", { ascending: true })
-        .range(i * PAGE_SIZE, (i + 1) * PAGE_SIZE - 1);
-    }, retry)));
+    const results = await Promise.all(Array.from({ length: numPages }, (_, i) => loadPage(() => supabase.from("queues").select("*")
+      .gte("date", sinceDate).lte("date", untilDate)
+      .order("date", { ascending: false })
+      .order("time_block", { ascending: true, nullsFirst: false })
+      .order("id", { ascending: true })
+      .range(i * PAGE_SIZE, (i + 1) * PAGE_SIZE - 1), retry)));
     // แต่ละหน้าเป็นคนละ snapshot — ถ้ามีคน INSERT ระหว่างยิง แถวอาจเลื่อนไปโผล่ 2 หน้า → dedupe ด้วย id
     // (keyset ใน Phase 2b ไม่มีปัญหานี้เพราะช่วง id ไม่ทับกัน)
     const byId = new Map();
