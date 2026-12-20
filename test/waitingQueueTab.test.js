@@ -34,7 +34,7 @@ test("โหลดคิวรอต้องไม่ mark ว่าโหล�
   assert.ok(start > 0, "หา loadWaitingBacklog ไม่เจอ");
   const fn = app.slice(start, app.indexOf("\n  }, [mergeFetchedQueues]);", start));
   assert.ok(!/loadedRangesRef/.test(fn));
-  assert.match(fn, /mergeFetchedQueues\(await fetchWaitingQueues\(\), deletedIds\)/);
+  assert.match(fn, /mergeFetchedQueues\(await retryLoad\(fetchWaitingQueues, \{[^}]*\}\), deletedIds\)/);
 });
 
 test("รายการคิวรอในหน้าตารางคิวต้องไม่ถูกกรองด้วยช่วงวันที่", () => {

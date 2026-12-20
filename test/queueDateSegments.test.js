@@ -126,7 +126,7 @@ test("cursor ไม่ขยับ = หยุดพร้อม error ไม่
 test("fetchQueues: ช่วงใหญ่ใช้ keyset ตามวัน ไม่ยิงทุกหน้าพร้อมกัน; ช่วงเล็ก (เปิดแอป 30 วัน) ใช้ทางเดิม", () => {
   const src = fs.readFileSync(new URL("../src/utils/supabaseService.js", import.meta.url), "utf8");
   const body = src.slice(src.indexOf("export async function fetchQueues("), src.indexOf("export async function fetchQueuesChangedSince("));
-  assert.ok(body.includes("fetchQueuesByDateKeyset(sinceDate, untilDate, count)"));
+  assert.ok(body.includes("fetchQueuesByDateKeyset(sinceDate, untilDate, count, retry)"));
   assert.ok(src.includes("return fetchAllByDateSegments(fetchPage, buildDateSegments(first, last, { today }), { expectedCount });"));
   assert.match(body, /count > LARGE_RANGE_ROWS/);
   // ยิงทุกหน้าพร้อมกันได้เฉพาะช่วงเล็ก (จำนวนหน้าถูกจำกัดด้วย LARGE_RANGE_ROWS)

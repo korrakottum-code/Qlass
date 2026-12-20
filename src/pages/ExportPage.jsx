@@ -183,15 +183,17 @@ export default function ExportPage({ queues, branches, rooms, procedures, promos
               onClick: async () => {
                 if (backupLoading) return;
                 let all = queues;
+                let schedules = roomSchedules;
                 if (onLoadAll) {
                   setBackupLoading(true);
                   try {
                     const r = await onLoadAll();
                     if (r?.queues) all = r.queues;
+                    if (r?.roomSchedules) schedules = r.roomSchedules; // ตัวใน props อาจยังเติมย้อนหลังไม่ครบตอนกด
                     if (r && !r.complete && !window.confirm("โหลดประวัติได้ไม่ครบ ต้องการ Backup ต่อด้วยข้อมูลเท่าที่มีหรือไม่?")) return;
                   } finally { setBackupLoading(false); }
                 }
-                backupAllData({ queues: all, branches, rooms, procedures, promos, staff, roomSchedules });
+                backupAllData({ queues: all, branches, rooms, procedures, promos, staff, roomSchedules: schedules });
               },
             },
           ]}

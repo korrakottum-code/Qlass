@@ -189,7 +189,7 @@ function FreeProgramWeekCard({ readiness, branches, treatmentName }) {
   );
 }
 
-export default function CapacityPage({ rooms, roomSchedules, queues, branches, procedures, roomProcedureIndex, onRangeNeeded }) {
+export default function CapacityPage({ rooms, roomSchedules, queues, branches, procedures, roomProcedureIndex, onRangeNeeded, pastSchedulesReady = true }) {
   const [range, setRange] = useState("7d"); // 7d | eom | past7
   // ดูย้อนหลัง: นับตามที่จองไว้เดิม — ไม่มา/ยกเลิก ยังนับเป็นช่องที่ถูกจอง (countOriginalBookings)
   // ใช้ดูว่าที่ไหนแน่น/ว่างเพื่อวางแผนห้อง (เจ้าของ 3 พ.ย. 2569)
@@ -203,7 +203,14 @@ export default function CapacityPage({ rooms, roomSchedules, queues, branches, p
 
   const today = getTodayStr();
   // computeWeeklyPace ใช้ baseline ย้อนหลัง PACE_LOOKBACK_WEEKS สัปดาห์ (เกิน 30 วันที่โหลดตอนเปิดแอป)
-  useEffect(() => { onRangeNeeded?.(addDays(today, -PACE_LOOKBACK_WEEKS * 7), today); }, [today, onRangeNeeded]);
+  // ระหว่างที่ย้อนหลังยังไม่ครบ ห้ามโชว์คำตัดสินโปรฟรี/แถบเทียบกับปกติ — คิวที่ยังไม่มาจะดูเหมือนว่าง แล้วแนะนำให้ "เปิด" ผิด
+  const [pastLoaded, setPastLoaded] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    Promise.resolve(onRangeNeeded?.(addDays(today, -PACE_LOOKBACK_WEEKS * 7), today)).finally(() => { if (alive) setPastLoaded(true); });
+    return () => { alive = false; };
+  }, [today, onRangeNeeded]);
+  const pastReady = pastLoaded && pastSchedulesReady;
   const dates = useMemo(() => capacityRangeDates(range, today), [range, today]);
 
   const visibleRooms = useMemo(() => rooms.filter((r) => (
@@ -349,7 +356,7 @@ export default function CapacityPage({ rooms, roomSchedules, queues, branches, p
       </div>
       )}
 
-      <PaceStrip weeklyPace={weeklyPace} />
+      {pastReady && <PaceStrip weeklyPace={weeklyPace} />}
 
       {/* Stat cards — บังคับ 3 การ์ดแรกอยู่แถวเดียวกันเสมอด้วย grid (เดิม flex-wrap ทำให้การ์ดที่ 3
           ตกไปอยู่คนละบรรทัดบนจอแคบ) ส่วนการ์ด M/T แยกเป็นแถวของตัวเองด้านล่าง */}
@@ -526,7 +533,7 @@ export default function CapacityPage({ rooms, roomSchedules, queues, branches, p
       </div>
 
       {/* รอบฟรีทรีตเมนต์สัปดาห์นี้ — เจ้าของให้วางไว้ล่างสุด ใต้ Heatmap (21 ก.ย. 2569) */}
-      {readiness && (
+      {readiness && pastReady && (
         <FreeProgramWeekCard readiness={readiness} branches={branches} treatmentName={treatmentProcedure.name} />
       )}
 
