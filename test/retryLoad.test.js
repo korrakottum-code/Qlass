@@ -95,3 +95,11 @@ test("ปี 5 หลักแถวเดียวต้องไม่ทำ�
   assert.match(src, /const untilDate = opts\.untilDate \|\| MAX_QUEUE_DATE;/);
   assert.match(src, /gte\("date", sinceDate\)\.lte\("date", untilDate\)\.order\("date", \{ ascending \}\)/);
 });
+
+test("หน้าคิวว่าง: ย้อนหลังยังไม่ครบ ห้ามโชว์คำตัดสินโปรฟรีและแถบเทียบกับปกติ", () => {
+  const page = readFileSync(new URL("../src/pages/CapacityPage.jsx", import.meta.url), "utf8");
+  assert.match(page, /const pastReady = pastLoaded && pastSchedulesReady;/);
+  assert.match(page, /\{pastReady && <PaceStrip/);
+  assert.match(page, /\{readiness && pastReady && \(/);
+  assert.match(app, /<CapacityPage[\s\S]*?pastSchedulesReady=\{pastSchedulesReady\}[\s\S]*?\/>/);
+});

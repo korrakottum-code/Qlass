@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 const app = readFileSync(new URL("../src/App.jsx", import.meta.url), "utf8");
 
 test("ตัวเลขคิวรอข้างเมนูต้องนับเฉพาะเดือนนี้ ไม่ใช่ยอดค้างทั้งหมด", () => {
-  assert.match(app, /waitingQueueCount=\{filteredQueues\.filter\(q => \(q\.status \|\| "pending"\) === "waiting_queue" && q\.date\?\.startsWith\(thisMonthPrefix\)\)\.length\}/);
+  assert.match(app, /waitingQueueCount=\{!backlogReady \? 0 : filteredQueues\.filter\(q => \(q\.status \|\| "pending"\) === "waiting_queue" && q\.date\?\.startsWith\(thisMonthPrefix\)\)\.length\}/);
 });
 
 test("ทั้งสองตัวเลขต้องใช้เดือนเดียวกัน", () => {

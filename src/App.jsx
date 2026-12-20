@@ -1926,7 +1926,8 @@ export default function App() {
 
   // หน้าที่โชว์ของเก่าโดยไม่ได้ขอช่วงวันที่ ต้องบอกว่ายังมาไม่ครบ
   const pageStillFilling = (page === "room-schedule" && !pastSchedulesReady)
-    || (page === "waiting-queue" && !(backlogReady && historyReady));
+    || (page === "waiting-queue" && !(backlogReady && historyReady))
+    || (page === "queue-table" && !backlogReady);
 
   // เดือนปัจจุบันตามเวลาไทย ("YYYY-MM") — ใช้ร่วมกันทั้งสองตัวเลขข้างเมนู
   const thisMonthPrefix = getTodayStr().slice(0, 7);
@@ -1944,7 +1945,7 @@ export default function App() {
         queueCount={!historyReady ? 0 : filteredQueues.filter(q => (q.status || "pending") !== "waiting_queue" && q.date?.startsWith(thisMonthPrefix) && ["new", "old"].includes(q.customerType)).length}
         // คิวรอทั้งก้อนถูกโหลดมาครบตั้งแต่ #180 (รวมของเก่าหลายเดือน) — ตัวเลขตรงนี้จงใจ
         // นับเฉพาะเดือนนี้ ไม่ใช่ยอดค้างทั้งหมด ส่วนยอดค้างทั้งหมดดูได้ในหน้าคิวรอ/ตารางคิว
-        waitingQueueCount={filteredQueues.filter(q => (q.status || "pending") === "waiting_queue" && q.date?.startsWith(thisMonthPrefix)).length}
+        waitingQueueCount={!backlogReady ? 0 : filteredQueues.filter(q => (q.status || "pending") === "waiting_queue" && q.date?.startsWith(thisMonthPrefix)).length}
         currentUser={currentUser}
         onLogout={handleLogout}
         collapsed={sidebarCollapsed}
@@ -2345,6 +2346,7 @@ export default function App() {
                 procedures={procedures}
                 promos={promos}
                 roomProcedureIndex={roomProcedureIndex}
+                pastSchedulesReady={pastSchedulesReady}
                 onRangeNeeded={ensureQueueRange}
               />
             )}
