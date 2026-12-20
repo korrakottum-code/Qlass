@@ -207,7 +207,10 @@ export function mapRoomScheduleRow(s) {
   return { id: s.id, roomId: s.room_id, date: s.date || "", available: s.available, startBlock: s.start_block, endBlock: s.end_block, noteOnly: s.start_block === null && s.end_block === null && s.available === true, note: s.note || "", source: s.source ?? null };
 }
 const normSched = (s) => ({ ...s, date: s.date || "", noteOnly: s.startBlock == null && s.endBlock == null && s.available === true });
-export async function fetchRoomSchedules() { await delay(); return clone(DB.roomSchedules.map(normSched)); }
+export async function fetchRoomSchedules({ sinceDate = null, beforeDate = null } = {}) {
+  await delay();
+  return clone(DB.roomSchedules.map(normSched).filter((s) => (!sinceDate || !s.date || s.date >= sinceDate) && (!beforeDate || (s.date && s.date < beforeDate))));
+}
 export async function createRoomSchedule(s) { return normSched(upsert(DB.roomSchedules, { source: null, ...s, id: uid("rs") })); }
 export async function updateRoomSchedule(id, s) { return normSched(upsert(DB.roomSchedules, { ...DB.roomSchedules.find((x) => x.id === id), ...s, id })); }
 export async function deleteRoomSchedule(id) { remove(DB.roomSchedules, id); }

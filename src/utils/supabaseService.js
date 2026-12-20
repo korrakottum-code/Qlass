@@ -5,6 +5,7 @@ import { getServerSessionToken } from "./sessionAuth";
 import { buildQueueStatusUpdate } from "./queueStatusUpdate";
 import { lookupHnCustomers } from "./hnLookup";
 import { fetchAdsSpend } from "./adsSpend";
+import { retryLoad } from "./retryLoad";
 
 // ═══════════════════════════════════════════════════════════
 // BRANCHES
@@ -560,38 +561,71 @@ export function mapRoomScheduleRow(s) {
   };
 }
 
-export async function fetchRoomSchedules() {
+// หน้าเดียวล้มไม่ควรทำให้ทั้งก้อนเริ่มใหม่ — ลองซ้ำเฉพาะหน้านั้นก่อน
+// (หลายครั้งพอสมควร: ถ้ายอมแพ้เร็ว ผู้เรียกจะเริ่มทั้งก้อนใหม่ = ดึงหน้าที่ได้แล้วซ้ำ ยิ่งซ้ำเติมฐานข้อมูลตอนช้า)
+const PAGE_ATTEMPTS = 6;
+const loadPage = (makeQuery) => retryLoad(async () => {
+  const res = await makeQuery();
+  if (res.error) throw res.error;
+  return res;
+}, { maxAttempts: PAGE_ATTEMPTS });
+// ไม่ได้ตัวเลขกลับมา ≠ ไม่มีข้อมูล — ถ้าปล่อยผ่านเป็น 0 แอปจะเปิดมาแบบว่างเปล่า
+const loadCount = (makeQuery) => loadPage(async () => {
+  const res = await makeQuery();
+  if (!res.error && !Number.isInteger(res.count)) throw new Error("count missing from response");
+  return res;
+});
+
+// sinceDate: เฉพาะวันที่ >= sinceDate (ตอนเปิดแอป) · beforeDate: เฉพาะที่เก่ากว่า (ตามมาเบื้องหลัง)
+// ไม่ส่งอะไร = ทั้งตาราง
+export async function fetchRoomSchedules({ sinceDate = null, beforeDate = null } = {}) {
   const PAGE_SIZE = 1000;
+  const scoped = (q) => {
+    // date ว่าง = "ใช้ทุกวัน" ต้องมากับก้อนแรกเสมอ ไม่งั้นเตียงที่ปิดไว้จะดูเหมือนเปิด
+    if (sinceDate) q = q.or(`date.gte.${sinceDate},date.is.null`);
+    if (beforeDate) q = q.lt("date", beforeDate);
+    return q;
+  };
 
-  // Get total count first, then fetch all pages in parallel
-  const { count, error: countError } = await supabase
+  const { count } = await loadCount(() => scoped(supabase
     .from("room_schedules")
-    .select("*", { count: "exact", head: true });
-  if (countError) throw countError;
+    .select("*", { count: "exact", head: true })));
+  if (!count) return [];
 
-  if (!count || count === 0) return [];
-
-  const numPages = Math.ceil(count / PAGE_SIZE);
-  const promises = [];
-  for (let i = 0; i < numPages; i++) {
-    promises.push(
-      supabase
-        .from("room_schedules")
-        .select("*")
-        .order("created_at", { ascending: true })
-        .range(i * PAGE_SIZE, (i + 1) * PAGE_SIZE - 1)
-    );
-  }
-  const results = await Promise.all(promises);
-  const allData = [];
-  for (const { data, error } of results) {
-    if (error) throw error;
-    if (data) allData.push(...data);
+  let allData;
+  if (sinceDate) {
+    // ก้อนเล็ก (~9 หน้า) ยิงพร้อมกันได้
+    const numPages = Math.ceil(count / PAGE_SIZE);
+    const results = await Promise.all(Array.from({ length: numPages }, (_, i) => loadPage(() => scoped(supabase
+      .from("room_schedules")
+      .select("*"))
+      .order("created_at", { ascending: true })
+      // created_at ซ้ำกันได้ (บันทึกทั้งเดือนทีเดียว) ไม่มีตัวตัดสิน = แถวหาย/ซ้ำข้ามหน้า
+      .order("id", { ascending: true })
+      .range(i * PAGE_SIZE, (i + 1) * PAGE_SIZE - 1))));
+    allData = results.flatMap((r) => r.data || []);
+  } else {
+    // ก้อนใหญ่ (หลายหมื่นแถว) เดิน keyset บน id ทีละ 4 — OFFSET ต้องเรียงทั้งตารางใหม่ทุกหน้า (~1.2 วิ/หน้า)
+    const { rows, complete, errors } = await fetchAllByUuidRanges(async (afterId, upperInclusive, pageSize) => {
+      const { data } = await loadPage(() => scoped(supabase.from("room_schedules").select("*"))
+        .gt("id", afterId).lte("id", upperInclusive)
+        .order("id", { ascending: true }).limit(pageSize));
+      return data || [];
+    }, { pageSize: PAGE_SIZE, expectedCount: count });
+    if (!complete) throw errors[0];
+    allData = rows;
   }
 
   const unique = Array.from(new Map(allData.map((s) => [s.id, s])).values());
+  // ลำดับเดิม (เก่า→ใหม่) — ผู้ใช้บางจุดหยิบแถวแรกที่เจอ
+  unique.sort(byCreatedAtThenId);
 
   return unique.map(mapRoomScheduleRow);
+}
+
+function byCreatedAtThenId(a, b) {
+  if (a.created_at !== b.created_at) return (a.created_at || "") < (b.created_at || "") ? -1 : 1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
 export async function createRoomSchedule(schedule) {
@@ -824,8 +858,7 @@ async function fetchQueuesByDateKeyset(sinceDate, untilDate, expectedCount) {
   const edge = async (ascending) => {
     let q = supabase.from("queues").select("date").gte("date", sinceDate);
     if (untilDate) q = q.lte("date", untilDate);
-    const { data, error } = await q.order("date", { ascending }).limit(1);
-    if (error) throw error;
+    const { data } = await loadPage(() => q.order("date", { ascending }).limit(1));
     return data?.[0]?.date ?? null;
   };
   const [first, last] = await Promise.all([edge(true), edge(false)]);
@@ -833,10 +866,11 @@ async function fetchQueuesByDateKeyset(sinceDate, untilDate, expectedCount) {
   const now = new Date();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   const fetchPage = async ({ from, to, cursor, pageSize }) => {
-    let q = supabase.from("queues").select("*").gte("date", from).lte("date", cursor ? cursor.date : to);
-    if (cursor) q = q.or(`date.lt.${cursor.date},id.gt.${cursor.id}`);
-    const { data, error } = await q.order("date", { ascending: false }).order("id", { ascending: true }).limit(pageSize);
-    if (error) throw error;
+    const { data } = await loadPage(() => {
+      let q = supabase.from("queues").select("*").gte("date", from).lte("date", cursor ? cursor.date : to);
+      if (cursor) q = q.or(`date.lt.${cursor.date},id.gt.${cursor.id}`);
+      return q.order("date", { ascending: false }).order("id", { ascending: true }).limit(pageSize);
+    });
     return data || [];
   };
   return fetchAllByDateSegments(fetchPage, buildDateSegments(first, last, { today }), { expectedCount });
@@ -848,7 +882,8 @@ export async function fetchQueues(opts = {}) {
   //   ถ้าไม่ส่ง sinceDate = โหลดทั้งตาราง (ใช้เฉพาะปุ่ม Backup)
   // allowPartial: ถ้า true และบางส่วนล้ม จะคืนของที่ได้ + แจ้ง onResult({ complete:false })
   // onResult({ complete, errors, rowCount }): callback รายงานความครบถ้วน — ถูกเรียกทุก path
-  const { sinceDate = null, untilDate = null, allowPartial = false, onResult = null } = opts;
+  // keyset: true = บังคับเดิน keyset แม้ช่วงเล็ก (ก้อนย้อนหลังที่ตามมาเบื้องหลัง — ยิงพร้อมกันไม่เกิน 8 ไม่แย่งคนกำลังใช้)
+  const { sinceDate = null, untilDate = null, allowPartial = false, onResult = null, keyset = false } = opts;
   const report = (r) => { if (typeof onResult === "function") onResult(r); };
 
   let rows;
@@ -859,12 +894,13 @@ export async function fetchQueues(opts = {}) {
     // ─── Phase 2a: กรองตามวันที่ → ใช้ index date เดิม (ไม่เคย timeout; keyset-by-id ทำช้าลง 5 เท่า) ───
     // เพิ่ม tiebreaker id ให้ลำดับคงที่ข้ามหน้า (เดิมไม่มี → OFFSET ทำแถวซ้ำ/หายได้)
     const PAGE_SIZE = 1000;
-    let countQ = supabase.from("queues").select("*", { count: "exact", head: true }).gte("date", sinceDate);
-    if (untilDate) countQ = countQ.lte("date", untilDate);
-    const { count, error: countError } = await countQ;
-    if (countError) throw countError;
+    const { count } = await loadCount(() => {
+      let countQ = supabase.from("queues").select("*", { count: "exact", head: true }).gte("date", sinceDate);
+      if (untilDate) countQ = countQ.lte("date", untilDate);
+      return countQ;
+    });
     if (!count) { report({ complete: true, errors: [], rowCount: 0 }); return []; }
-    if (count > LARGE_RANGE_ROWS) {
+    if (keyset || count > LARGE_RANGE_ROWS) {
       // ช่วงใหญ่ (ย้อนหลังหลายเดือน) — OFFSET ลึก + ยิงทุกหน้าพร้อมกันทำ statement timeout (3 พ.ย. 2569)
       // เดิน keyset ตาม (date desc, id) ทีละช่วง 2 วัน พร้อมกันไม่เกิน 8 ช่วง ดู queueHistoryPagination.js
       ({ rows, complete, errors } = await fetchQueuesByDateKeyset(sinceDate, untilDate, count));
@@ -875,7 +911,7 @@ export async function fetchQueues(opts = {}) {
     } else {
     // ช่วงเล็ก (เปิดแอป 30 วัน ~67 หน้า) ใช้ทางเดิมที่ใช้มาตลอดและไม่เคย timeout — จำนวนหน้าถูกจำกัดด้วย LARGE_RANGE_ROWS
     const numPages = Math.ceil(count / PAGE_SIZE);
-    const results = await Promise.all(Array.from({ length: numPages }, (_, i) => {
+    const results = await Promise.all(Array.from({ length: numPages }, (_, i) => loadPage(() => {
       let q = supabase.from("queues").select("*").gte("date", sinceDate);
       if (untilDate) q = q.lte("date", untilDate);
       return q
@@ -883,12 +919,11 @@ export async function fetchQueues(opts = {}) {
         .order("time_block", { ascending: true, nullsFirst: false })
         .order("id", { ascending: true })
         .range(i * PAGE_SIZE, (i + 1) * PAGE_SIZE - 1);
-    }));
+    })));
     // แต่ละหน้าเป็นคนละ snapshot — ถ้ามีคน INSERT ระหว่างยิง แถวอาจเลื่อนไปโผล่ 2 หน้า → dedupe ด้วย id
     // (keyset ใน Phase 2b ไม่มีปัญหานี้เพราะช่วง id ไม่ทับกัน)
     const byId = new Map();
-    for (const { data, error } of results) {
-      if (error) throw error;
+    for (const { data } of results) {
       if (data) for (const r of data) byId.set(r.id, r);
     }
     rows = Array.from(byId.values());

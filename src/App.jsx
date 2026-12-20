@@ -2,10 +2,20 @@ import { useState, useEffect, useMemo, useCallback, useRef, lazy, Suspense } fro
 import { PROCEDURE_CATEGORIES, ROLES } from "./utils/constants";
 
 import { getEmptyBookingForm, getTodayStr, formatThaiDate, canViewAllBranches, filterByUserBranch, blockToTime, isRoomRangeClosed, buildOverdueMoveNote, roleAtLeast, isActiveQueueStatus, requiresRecorderNote } from "./utils/helpers";
-import { findUncoveredRanges, mergeRanges } from "./utils/queueRanges";
+import { findUncoveredRanges, mergeRanges, addDays } from "./utils/queueRanges";
+import { retryLoad } from "./utils/retryLoad";
 
 // ขอบบนของช่วงที่ "ไม่มีวันหมด" — การโหลดที่ไม่ใส่ untilDate จะได้คิวล่วงหน้าทุกวันมาด้วย
 const FUTURE_DATE = "9999-12-31";
+// เปิดแอป 2 จังหวะ (21 ธ.ค. 2569): เมื่อวาน+วันนี้+ล่วงหน้าก่อน (~22,000 คิว) ให้เข้าใช้ได้เลย แล้วค่อยเติมย้อนหลังถึง 30 วัน
+// เบื้องหลัง — เดิมรอครบ ~100,000 คิวก่อนถึงจะเข้าได้ (กลาง 12.6 วิ) ข้อมูลที่ได้ตอนจบเท่าเดิม
+const OPENING_PAST_DAYS = 1;
+const HISTORY_PAST_DAYS = 30;
+// ตารางเตียงโหลดย้อนกว่าคิวนิดหน่อยตั้งแต่แรก (เพิ่มแค่ ~2,500 แถว) หน้าที่ดู 7 วันที่ผ่านมาจะเห็นเตียงปิดถูกต้องทันที
+// และใช้เป็นเส้นแบ่งก้อนย้อนหลัง: 8 วันล่าสุดมาก่อน (หน้าผู้บริหาร/สรุปใช้บ่อย) แล้วค่อยที่เหลือ
+const RECENT_PAST_DAYS = 8;
+// งานเบื้องหลังที่ล้มซ้ำ ๆ พักยาวขึ้น — ไม่ซ้ำเติมฐานข้อมูลตอนช้า
+const BACKGROUND_RETRY_MAX_MS = 60000;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 // <input type="date"> ยิง onChange ทุกตัวอักษรที่พิมพ์ในช่องปี ("0002-…", "0020-…", "0202-…") — ถ้าไม่กัน
 // จะกลายเป็นขอ "ตั้งแต่ปี 2 ถึงวันนี้" = ทั้งตาราง คำขอที่ from เก่ากว่านี้จึงถูกข้าม (ข้อมูลจริงไม่มีก่อนปีนี้)
@@ -39,6 +49,7 @@ import { recordClientDiagnostic } from "./utils/clientDiagnostics";
 import { controlledRefreshEnabled, getControlledRefreshStatus, serverDiagnosticsEnabled, flushClientDiagnostics as flushDiagnostics } from "./utils/clientObservability";
 import { reconcileRealtimeQueue, reconcileRealtimeById, reconcileRealtimeRoomProcedure } from "./utils/realtimeQueueState";
 import { applyQueueCatchUp, createRealtimeCatchUpController, createPeriodicRefreshController } from "./utils/realtimeCatchUp";
+import { CATCH_UP_MAX_REMOVALS } from "./utils/realtimeCatchUp";
 import { getBedSwitchState, buildBedSwitchClosure, listQueuesOnBed, isSamePlacement } from "./utils/bedSwitch";
 import { BACKDATE_MESSAGE, isPastPlacement } from "./utils/backdateRule";
 import { buildRescheduledQueue } from "./utils/rescheduleQueue";
@@ -144,6 +155,14 @@ export default function App() {
   const deletedDuringHistoryLoadRef = useRef(null);
   // กัน in-flight ซ้ำ: key "from|to" → Promise
   const rangeInFlightRef = useRef(new Map());
+  // ก้อนย้อนหลังที่ตามมาหลังเข้าแอปแล้ว: งานที่เริ่มแล้ว { chunks: [{from,to,done}], schedulesBefore, schedules, all } + ขอบช่วง
+  const historyJobRef = useRef(null);
+  const historyWindowRef = useRef(null);
+  const [historyReady, setHistoryReady] = useState(false);
+  const [pastSchedulesReady, setPastSchedulesReady] = useState(false);
+  const [historyWaits, setHistoryWaits] = useState([]); // ช่วงที่หน้าจอกำลังรอก้อนย้อนหลัง → แถบ "กำลังโหลด"
+  const deletedSchedulesRef = useRef(null); // ตารางเตียงที่ถูกลบระหว่างเติมย้อนหลัง (แบบเดียวกับคิว)
+  const unmountedRef = useRef(false);
   const loadedRangesRef = useRef([]); // [{from,to}] เรียงแล้ว ไม่ซ้อน — เก็บใน ref เพราะไม่มี UI อ่านโดยตรง
   // state คิวล่าสุด (ไว้ให้ตัวตามข้อมูลหลัง Realtime หลุดถ่าย "ภาพก่อนเริ่มดึง") + ตัวคุมจังหวะการตาม
   const queuesRef = useRef([]);
@@ -164,7 +183,14 @@ export default function App() {
   useEffect(() => {
     async function loadFromSupabase() {
       // Phase 1: Load staff only (fast, small table) — unblocks login screen
+      // ล้มเพราะเน็ต/เซิร์ฟเวอร์สะดุด = ลองใหม่เอง; เด้งออกจากระบบเฉพาะเมื่อเซิร์ฟเวอร์ตอบชัดว่าเซสชันใช้ไม่ได้แล้ว (401)
+      // เดิมล้มด้วยเหตุใดก็เด้งออก พนักงานต้องใส่รหัสใหม่ทั้งที่เซสชันยังดีอยู่
       const staffLoadStartedAt = performance.now();
+      const isSessionRejected = (error) => error?.context?.status === 401;
+      const persist = (fn) => retryLoad(fn, {
+        isCancelled: () => cancelled, shouldRetry: (error) => !isSessionRejected(error),
+        onError: (error) => console.error("Error loading staff, retrying:", error),
+      });
       try {
         setIsLoading(true);
         let staffData;
@@ -172,54 +198,80 @@ export default function App() {
           const token = localStorage.getItem("qlass_session");
           if (token) {
             try {
-              const { user } = await restoreServerSession(token);
-              staffData = await fetchAuthenticatedStaff(token);
+              const { user } = await persist(() => restoreServerSession(token));
+              staffData = await persist(() => fetchAuthenticatedStaff(token));
+              if (cancelled) return;
               setCurrentUser(user);
-            } catch {
+            } catch (error) {
+              if (!isSessionRejected(error)) throw error; // ปิดหน้าไประหว่างลองใหม่ — ห้ามลบเซสชัน
               localStorage.removeItem("qlass_session");
               localStorage.removeItem("qlass_user");
               setCurrentUser(null);
-              staffData = await fetchLoginDirectory();
+              staffData = await persist(fetchLoginDirectory);
             }
           } else {
-            staffData = await fetchLoginDirectory();
+            staffData = await persist(fetchLoginDirectory);
           }
         } else {
-          staffData = await getAllStaff();
+          staffData = await persist(getAllStaff);
         }
+        if (cancelled) return;
         setStaff(staffData || []);
         recordClientDiagnostic("initial_load", { stage: "staff", outcome: "succeeded", durationMs: performance.now() - staffLoadStartedAt });
       } catch (error) {
+        if (cancelled) return;
         console.error('Error loading staff from Supabase:', error);
         setSupabaseError(error.message);
         recordClientDiagnostic("initial_load", { stage: "staff", outcome: "failed", durationMs: performance.now() - staffLoadStartedAt, error });
       } finally {
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
       }
 
-      // Phase 2a: Load core data + RECENT queues (~30 days) — light & fast, makes app usable quickly
+      // Phase 2a: ข้อมูลหลัก + คิวตั้งแต่เมื่อวานเป็นต้นไป — ครบแล้วถึงเข้าแอป
+      // ห้ามเข้าแอปทั้งที่ข้อมูลหลักไม่มา: เดิมล้มตัวเดียวแล้วปล่อยเข้า หน้าจอไม่มีชื่อสาขา/โปร/หัตถการ
+      // แต่ละก้อนลองใหม่เองจนได้ (ก้อนที่ได้แล้วไม่โหลดซ้ำ) พนักงานเห็นแค่หน้ากำลังโหลด ไม่ต้องกดอะไร
       const coreLoadStartedAt = performance.now();
+      let failureReported = false;
+      const onError = (error) => {
+        console.error('Error loading core data from Supabase, retrying:', error);
+        if (failureReported) return;
+        failureReported = true;
+        recordClientDiagnostic("initial_load", { stage: "core", outcome: "failed", durationMs: performance.now() - coreLoadStartedAt, error });
+      };
+      const must = (fn, opts = {}) => retryLoad(fn, { isCancelled: () => cancelled, onError, ...opts });
+      // ตารางเสริม: ลองซ้ำสั้น ๆ แล้วเข้าแอปด้วยค่าสำรองก่อน ไม่ให้ทั้งแอปเข้าไม่ได้เพราะตารางเดียว
+      // แล้วตามเก็บเบื้องหลังจนได้ (เดิมล้มแล้วใช้ค่าสำรองไปทั้งวัน = ล็อกเตียง/บริเวณหายจนกว่าจะรีเฟรช)
+      const lateLoads = [];
+      const optional = (fn, fallback, apply) => retryLoad(fn, { maxAttempts: 3, timeouts: [10000], isCancelled: () => cancelled })
+        .catch(() => {
+          lateLoads.push(() => retryLoad(fn, { isCancelled: () => cancelled, maxDelayMs: BACKGROUND_RETRY_MAX_MS })
+            .then((data) => { if (!cancelled) apply(data); })
+            .catch(() => {}));
+          return fallback;
+        });
+      const applyCategories = (data) => { if (data?.length > 0) setCategories(data); };
       try {
-        const since = new Date();
-        since.setDate(since.getDate() - 30);
-        const sinceDate = `${since.getFullYear()}-${String(since.getMonth() + 1).padStart(2, "0")}-${String(since.getDate()).padStart(2, "0")}`;
+        const today = getTodayStr();
+        const sinceDate = addDays(today, -OPENING_PAST_DAYS);
+        const schedulesFrom = addDays(today, -RECENT_PAST_DAYS);
 
         const [branchData, procedureData, promoData, roomData, scheduleData, recentQueues, categoryData, ticketData, roomProcedureData, procedureAreaData] = await Promise.all([
-          getAllBranches(),
-          getAllProcedures(),
-          getAllPromos(),
-          getAllRooms(),
-          getAllRoomSchedules(),
-          getAllQueues({ sinceDate }),
-          getAllCategories().catch(() => null),
-          fetchTickets().catch(() => null),
-          // ล้มแล้วคืน [] = ทุกเตียงถือว่ายังไม่ตั้งค่า → กติกาเดิม M/T. ยอมให้ล็อกหลุด
+          must(getAllBranches),
+          must(getAllProcedures),
+          must(getAllPromos),
+          must(getAllRooms),
+          // สองตัวนี้คุมเวลา/ลองซ้ำรายหน้าข้างในแล้ว
+          must(() => getAllRoomSchedules({ sinceDate: schedulesFrom }), { timeouts: null }),
+          must(() => getAllQueues({ sinceDate }), { timeouts: null }),
+          optional(getAllCategories, null, applyCategories),
+          optional(fetchTickets, null, setTickets),
+          // ได้ [] = ทุกเตียงถือว่ายังไม่ตั้งค่า → กติกาเดิม M/T. ยอมให้ล็อกหลุด
           // ดีกว่าปล่อยให้ทั้งแอปโหลดไม่ขึ้นเพราะตารางเดียว
-          getAllRoomProcedures().catch(() => []),
-          // ล้มแล้วคืน [] = ทุกหัตถการถือว่ายังไม่ตั้งค่าบริเวณ → ฟอร์มเหมือนเดิมเป๊ะ
-          // ยอมให้ฟีเจอร์บริเวณหายไปชั่วคราว ดีกว่าทั้งแอปโหลดไม่ขึ้นเพราะตารางเดียว
-          getAllProcedureAreas().catch(() => []),
+          optional(getAllRoomProcedures, [], setRoomProcedures),
+          // ได้ [] = ทุกหัตถการถือว่ายังไม่ตั้งค่าบริเวณ → ฟอร์มเหมือนเดิมเป๊ะ
+          optional(getAllProcedureAreas, [], setProcedureAreas),
         ]);
+        if (cancelled) return;
         setBranches(branchData || []);
         setProcedures(procedureData || []);
         setPromos(promoData || []);
@@ -228,25 +280,33 @@ export default function App() {
         setRoomProcedures(roomProcedureData || []);
         setProcedureAreas(procedureAreaData || []);
         setQueues(recentQueues || []);
+        historyWindowRef.current = {
+          chunks: [
+            { from: schedulesFrom, to: addDays(sinceDate, -1) },
+            { from: addDays(today, -HISTORY_PAST_DAYS), to: addDays(schedulesFrom, -1) },
+          ],
+          schedulesBefore: schedulesFrom,
+        };
         // Phase 2a ดึง sinceDate เป็นต้นไปโดยไม่จำกัดขอบบน → ครอบคลุมคิวล่วงหน้าทุกวันแล้ว
         const initialRange = [{ from: sinceDate, to: FUTURE_DATE }];
         loadedRangesRef.current = initialRange;
-        if (categoryData && categoryData.length > 0) {
-          setCategories(categoryData);
-        }
+        applyCategories(categoryData);
         if (ticketData) {
           setTickets(ticketData);
         }
         setIsDataReady(true);
+        lateLoads.forEach((load) => load());
         recordClientDiagnostic("initial_load", { stage: "core", outcome: "succeeded", durationMs: performance.now() - coreLoadStartedAt });
       } catch (error) {
-        console.error('Error loading core data from Supabase:', error);
-        setIsDataReady(true);
-        recordClientDiagnostic("initial_load", { stage: "core", outcome: "failed", durationMs: performance.now() - coreLoadStartedAt, error });
+        // มาถึงนี่ได้เฉพาะตอนปิดหน้าไปแล้วระหว่างโหลด (ข้อมูลหลักลองใหม่ไม่จำกัด)
+        if (!cancelled) console.error('Error loading core data from Supabase:', error);
       }
 
     }
+    let cancelled = false;
+    unmountedRef.current = false;
     loadFromSupabase();
+    return () => { cancelled = true; unmountedRef.current = true; };
   }, []);
 
   // Goal 11D stays inert unless both browser build flags are explicitly enabled.
@@ -309,6 +369,8 @@ export default function App() {
         if (!opts.quiet || removedIds.length > 0) { // รอบเป็นระยะได้แถวซ้ำในช่วงเผื่อเวลาทุกรอบ ไม่ log ทุก 30 วินาที
           console.log("[Realtime] catch-up:", { since: sinceIso, changed: changed.rows.length, deleted: removedIds.length });
         }
+        // ก้อนที่กำลังโหลดอยู่อาจอ่านแถวพวกนี้ไปก่อนถูกลบ → จดไว้ไม่ให้โผล่กลับมา (เพดานเดียวกับ applyQueueCatchUp)
+        if (removedIds.length <= CATCH_UP_MAX_REMOVALS) removedIds.forEach((id) => deletedIds.add(id));
         setQueues((prev) => applyQueueCatchUp(prev, changed.rows, { startQueues, deletedIds, removedIds }));
         return { maxUpdatedAt: changed.maxUpdatedAt };
       } finally {
@@ -404,6 +466,7 @@ export default function App() {
       })
       .on("postgres_changes", { event: "DELETE", schema: "public", table: "room_schedules" }, (payload) => {
         try {
+          if (payload.old?.id) deletedSchedulesRef.current?.add(payload.old.id);
           setRoomSchedules((prev) => reconcileRealtimeById(prev, "DELETE", { id: payload.old?.id }));
         } catch (e) { console.error("realtime room_schedules DELETE error", e); }
       })
@@ -457,6 +520,8 @@ export default function App() {
     const allowedRoomIds = new Set(filteredRooms.map((r) => r.id));
     return roomSchedules.filter((s) => allowedRoomIds.has(s.roomId));
   }, [roomSchedules, filteredRooms]);
+  const roomSchedulesRef = useRef([]); // ให้ปุ่ม Backup หยิบชุดล่าสุดหลังรอโหลดจบ
+  useEffect(() => { roomSchedulesRef.current = filteredRoomSchedules; }, [filteredRoomSchedules]);
 
   const filteredBranches = useMemo(() => {
     if (!currentUser) return [];
@@ -914,20 +979,28 @@ export default function App() {
     }
   }, [form, editingQueueId, showToast, queues, procedures, parseHints, lastParseSnapshot, branches, promos, rooms, currentUser, roomProcedureIndex, depositBooking, linkDepositWithRetry, setPendingDepositLink]);
 
+  // คิวที่เปิดจากผลค้นหาอาจยังไม่อยู่ในเครื่อง (เก่ากว่าช่วงที่โหลด/ก้อนย้อนหลังยังมาไม่ถึง) — ใส่ไว้ก่อน
+  // ไม่งั้นตอนบันทึก/เลื่อนนัดจะหาคิวเดิมไม่เจอ แล้วตรวจกติกาผิดหรือเลื่อนไม่ได้
+  const ensureQueueInState = useCallback((q) => {
+    if (q?.id) setQueues((prev) => (prev.some((x) => x.id === q.id) ? prev : [...prev, q]));
+  }, []);
+
   const editQueue = useCallback((q) => {
+    ensureQueueInState(q);
     setDepositBooking(null);
     setForm({ ...q });
     setEditingQueueId(q.id);
     navigateTo("booking");
-  }, [navigateTo]);
+  }, [navigateTo, ensureQueueInState]);
 
   // เรียกคิวรอเข้ารับบริการ: เปิดฟอร์มพร้อมให้เลือกห้อง/เวลาทันที ไม่ต้องกดปุ่ม "ลงคิวรอ" อีกครั้ง
   const callInWaitingQueue = useCallback((q) => {
+    ensureQueueInState(q);
     setDepositBooking(null);
     setForm({ ...q, status: "pending" });
     setEditingQueueId(q.id);
     navigateTo("booking");
-  }, [navigateTo]);
+  }, [navigateTo, ensureQueueInState]);
 
   // ย้ายคิวที่เลยเวลายืนยันเข้าคิวรอ (กดเอง ไม่ auto) — เคลียร์ห้อง/เวลาทิ้งเพื่อปล่อย slot ให้คิวอื่น
   // เก็บห้อง/เวลาเดิมไว้เป็นข้อความใน statusNote แทน ไม่เพิ่มคอลัมน์ใหม่
@@ -968,11 +1041,80 @@ export default function App() {
     });
   }, []);
 
+  // เติมย้อนหลังถึง 30 วันหลังเข้าแอปแล้ว — เรียกซ้ำได้ ได้งานชุดเดิม (null = ข้อมูลหลักยังไม่มา)
+  // ล้ม = ลองใหม่เองเงียบ ๆ จนครบ ไม่ขึ้นปุ่มให้พนักงานกด
+  const loadHistory = useCallback(() => {
+    if (historyJobRef.current) return historyJobRef.current;
+    const plan = historyWindowRef.current;
+    if (!plan) return null;
+    const persist = (fn) => retryLoad(fn, {
+      timeouts: null, maxDelayMs: BACKGROUND_RETRY_MAX_MS, isCancelled: () => unmountedRef.current,
+      onError: (error) => console.error("loadHistory failed, retrying:", error),
+    });
+    // ปิดหน้าไปแล้วเท่านั้นที่งานจะล้ม — คนที่รออยู่ไม่ต้องรู้
+    const settle = (job) => job.catch((error) => { if (!unmountedRef.current) console.error("loadHistory failed:", error); });
+
+    const deletedIds = deletedDuringHistoryLoadRef.current ?? new Set();
+    deletedDuringHistoryLoadRef.current = deletedIds;
+    let previous = Promise.resolve();
+    const chunks = plan.chunks.map((chunk) => {
+      const job = previous.then(async () => {
+        const rows = await persist(() => getAllQueues({ sinceDate: chunk.from, untilDate: chunk.to, keyset: true }));
+        mergeFetchedQueues(rows, deletedIds);
+        loadedRangesRef.current = mergeRanges([...loadedRangesRef.current, chunk]);
+      });
+      previous = job;
+      return { ...chunk, done: settle(job) };
+    });
+    const queuesDone = settle(previous.then(() => setHistoryReady(true))).finally(() => {
+      rangeInFlightRef.current.delete("HISTORY");
+      if (rangeInFlightRef.current.size === 0) deletedDuringHistoryLoadRef.current = null;
+    });
+    // ลงทะเบียนทันที: งานอื่นที่จบก่อนจะได้ไม่ล้างรายการคิวที่ถูกลบซึ่งงานนี้ยังต้องใช้
+    rangeInFlightRef.current.set("HISTORY", queuesDone);
+
+    const deletedSchedules = new Set();
+    deletedSchedulesRef.current = deletedSchedules;
+    const schedules = settle((async () => {
+      const rows = await persist(() => getAllRoomSchedules({ beforeDate: plan.schedulesBefore }));
+      setRoomSchedules((prev) => {
+        const have = new Set(prev.map((s) => s.id));
+        // ของเก่าไว้หน้า; แถวที่มีอยู่แล้วในเครื่องสดกว่าเสมอ
+        return [...rows.filter((s) => !have.has(s.id) && !deletedSchedules.has(s.id)), ...prev];
+      });
+      setPastSchedulesReady(true);
+    })()).finally(() => { deletedSchedulesRef.current = null; });
+
+    historyJobRef.current = { chunks, schedulesBefore: plan.schedulesBefore, schedules, all: Promise.all([queuesDone, schedules]) };
+    return historyJobRef.current;
+  }, [mergeFetchedQueues]);
+
+  useEffect(() => { if (isDataReady) loadHistory(); }, [isDataReady, loadHistory]);
+
   const ensureQueueRange = useCallback(async (from, to) => {
     // date input ที่ถูกล้างจะส่ง "" หรือ "Invalid Da" มาได้ — กันที่จุดเดียว ไม่ยิง query พัง
     if (!DATE_RE.test(from || "") || !DATE_RE.test(to || "")) return;
     if (from < MIN_RANGE_DATE) return;
-    const gaps = findUncoveredRanges(loadedRangesRef.current, from, to);
+    let gaps = findUncoveredRanges(loadedRangesRef.current, from, to);
+    // ก้อนย้อนหลังกำลังมาอยู่แล้ว: รอก้อนนั้นแทนการดึงซ้ำ (ยกเว้นขอดูวันเดียว ดึงตรงเร็วกว่า)
+    const history = loadHistory();
+    if (history) {
+      const waits = gaps.length > 0 && from !== to
+        ? history.chunks.filter((c) => gaps.some((g) => g.from <= c.to && g.to >= c.from)).map((c) => c.done)
+        : [];
+      // หน้าที่ดูวันเก่าต้องรู้ด้วยว่าวันนั้นเตียงไหนปิด
+      const needsSchedules = from < history.schedulesBefore;
+      if (needsSchedules || waits.length > 0) {
+        const wait = { from, to };
+        const settled = Promise.all([...waits, needsSchedules ? history.schedules : null]);
+        setHistoryWaits((list) => [...list, wait]);
+        settled.then(() => setHistoryWaits((list) => list.filter((w) => w !== wait)));
+        if (waits.length > 0) {
+          await Promise.all(waits);
+          gaps = findUncoveredRanges(loadedRangesRef.current, from, to);
+        }
+      }
+    }
     if (gaps.length === 0) return;
     for (const gap of gaps) {
       const key = `${gap.from}|${gap.to}`;
@@ -982,7 +1124,11 @@ export default function App() {
         deletedDuringHistoryLoadRef.current = deletedIds;
         setRangeLoadStatus((s) => ({ ...s, loading: gap }));
         try {
-          const rows = await getAllQueues({ sinceDate: gap.from, untilDate: gap.to });
+          // ล้ม = ลองต่อเอง แถบ "กำลังโหลด" ค้างไว้จนครบ ตัวเลขที่ยังไม่ครบจะได้ไม่ถูกเข้าใจว่าครบแล้ว
+          const rows = await retryLoad(() => getAllQueues({ sinceDate: gap.from, untilDate: gap.to }), {
+            timeouts: null, maxDelayMs: BACKGROUND_RETRY_MAX_MS, isCancelled: () => unmountedRef.current,
+            onError: (error) => console.error(`ensureQueueRange ${key} failed, retrying:`, error),
+          });
           mergeFetchedQueues(rows, deletedIds);
           loadedRangesRef.current = mergeRanges([...loadedRangesRef.current, gap]);
           // ล้างสถานะ "ไม่สำเร็จ" เฉพาะเมื่อช่วงที่เคย fail ถูกครอบแล้วจริง (job อื่นที่ทับกันบางส่วนสำเร็จ ไม่ควรลบคำเตือน)
@@ -1001,7 +1147,7 @@ export default function App() {
       rangeInFlightRef.current.set(key, job);
       await job;
     }
-  }, [mergeFetchedQueues]);
+  }, [mergeFetchedQueues, loadHistory]);
 
   // ─── คิวรอที่ค้างมานานกว่าหน้าต่าง 30 วันตอนเปิดแอป ───
   // คิวรอไม่มีวันนัดจริง คอลัมน์ date คือวันที่ลงคิวไว้เฉย ๆ คนที่ลงคิวรอไว้เดือนก่อนจึงอยู่
@@ -1014,7 +1160,7 @@ export default function App() {
       const deletedIds = deletedDuringHistoryLoadRef.current ?? new Set();
       deletedDuringHistoryLoadRef.current = deletedIds;
       try {
-        mergeFetchedQueues(await fetchWaitingQueues(), deletedIds);
+        mergeFetchedQueues(await retryLoad(fetchWaitingQueues, { maxAttempts: 5, isCancelled: () => unmountedRef.current }), deletedIds);
       } catch (error) {
         // ล้มแล้วเงียบไว้: หน้าอื่นยังใช้ได้ครบ เสียแค่คิวรอเก่ากว่า 30 วันที่ยังค้นไม่เจอ
         console.error("loadWaitingBacklog failed:", error);
@@ -1048,6 +1194,8 @@ export default function App() {
       const gap = { from: "0000-01-01", to: FUTURE_DATE };
       setRangeLoadStatus((s) => ({ ...s, loading: gap }));
       try {
+        // ไฟล์สำรองต้องมีตารางเตียงครบด้วย — รอก้อนย้อนหลังให้จบก่อน
+        await loadHistory()?.all;
         let complete = true;
         const rows = await getAllQueues({ allowPartial: true, onResult: (r) => { complete = r.complete; } });
         mergeFetchedQueues(rows, deletedIds);
@@ -1057,7 +1205,7 @@ export default function App() {
         setRangeLoadStatus({ loading: null, failed: complete ? null : gap });
         // คืน rows ให้ผู้เรียก (Backup ต้องใช้ทันที ไม่รอ state อัปเดต)
         // กรองตามสาขาของผู้ใช้เหมือน filteredQueues — branch_manager/cashier ต้องไม่ได้ข้อมูลสาขาอื่นติดไป
-        return { complete, queues: filterByUserBranch(rows.filter((q) => !deletedIds.has(q.id)), currentUser) };
+        return { complete, queues: filterByUserBranch(rows.filter((q) => !deletedIds.has(q.id)), currentUser), roomSchedules: roomSchedulesRef.current };
       } catch (error) {
         console.error("loadAllQueues failed:", error);
         setRangeLoadStatus({ loading: null, failed: gap });
@@ -1069,7 +1217,7 @@ export default function App() {
     })();
     rangeInFlightRef.current.set(key, job);
     return job;
-  }, [mergeFetchedQueues, currentUser]);
+  }, [mergeFetchedQueues, currentUser, loadHistory]);
 
   // บันทึกไว้ว่าใครลบอะไรไปเมื่อไหร่ — ของเดิมมีแค่ตอนลบคิว (createActivityLog เรียกตรง
   // จาก deleteQueue) ใช้งานได้จริงมาตั้งแต่เม.ย. 2569 (3,062 รายการ) ส่วนโปร/ห้องไม่เคย
@@ -1750,7 +1898,8 @@ export default function App() {
         // ตัวเลขข้างเมนูทั้งสองอันนับ "เดือนนี้" เหมือนกัน จะได้อ่านเทียบกันได้
         // ใช้ getTodayStr() (เวลาไทย) ไม่ใช่ toISOString() ที่เป็น UTC — ต้นเดือนก่อน 07:00
         // ตามเวลาไทย UTC ยังเป็นเดือนก่อน ตัวเลขจะเพี้ยนไปทั้งวันโดยไม่มีใครรู้
-        queueCount={filteredQueues.filter(q => (q.status || "pending") !== "waiting_queue" && q.date?.startsWith(thisMonthPrefix) && ["new", "old"].includes(q.customerType)).length}
+        // ระหว่างเติมย้อนหลังยังนับไม่ครบเดือน → 0 = ไม่โชว์ตัวเลข ดีกว่าโชว์เลขต่ำแล้วเด้งขึ้น
+        queueCount={!historyReady ? 0 : filteredQueues.filter(q => (q.status || "pending") !== "waiting_queue" && q.date?.startsWith(thisMonthPrefix) && ["new", "old"].includes(q.customerType)).length}
         // คิวรอทั้งก้อนถูกโหลดมาครบตั้งแต่ #180 (รวมของเก่าหลายเดือน) — ตัวเลขตรงนี้จงใจ
         // นับเฉพาะเดือนนี้ ไม่ใช่ยอดค้างทั้งหมด ส่วนยอดค้างทั้งหมดดูได้ในหน้าคิวรอ/ตารางคิว
         waitingQueueCount={filteredQueues.filter(q => (q.status || "pending") === "waiting_queue" && q.date?.startsWith(thisMonthPrefix)).length}
@@ -1779,10 +1928,10 @@ export default function App() {
 
           <div className="content">
             {/* แถบสถานะตอนกำลังดึงช่วงวันที่เพิ่ม / ดึงไม่สำเร็จ — ขึ้นเฉพาะตอนมี load จริง */}
-            {(rangeLoadStatus.loading || rangeLoadStatus.failed) && (() => {
-              const r = rangeLoadStatus.failed || rangeLoadStatus.loading;
+            {(rangeLoadStatus.loading || rangeLoadStatus.failed || historyWaits.length > 0 || (page === "room-schedule" && !pastSchedulesReady)) && (() => {
+              const r = rangeLoadStatus.failed || rangeLoadStatus.loading || historyWaits[0];
               const isFail = !!rangeLoadStatus.failed;
-              const label = r.from === "0000-01-01" ? "ประวัติทั้งหมด" : `${formatThaiDate(r.from)} – ${formatThaiDate(r.to)}`;
+              const label = !r ? "ตารางย้อนหลัง" : r.from === "0000-01-01" ? "ประวัติทั้งหมด" : `${formatThaiDate(r.from)} – ${formatThaiDate(r.to)}`;
               return (
                 <div role="status" style={{
                   display: "flex", alignItems: "center", gap: 8, marginBottom: 12,
@@ -1919,7 +2068,7 @@ export default function App() {
                 roomSchedules={filteredRoomSchedules}
                 onEdit={editQueue}
                 onDelete={deleteQueue}
-                onUpdateStatus={(q) => setModal({ type: "status", data: q })}
+                onUpdateStatus={(q) => { ensureQueueInState(q); setModal({ type: "status", data: q }); }}
                 onMoveToWaitingQueue={moveToWaitingQueue}
                 onRangeNeeded={ensureQueueRange}
                 onSearchQueues={searchQueuesForUser}
@@ -1933,7 +2082,7 @@ export default function App() {
                 procedures={procedures}
                 staff={staff}
                 onCallIn={callInWaitingQueue}
-                onUpdateStatus={(q) => setModal({ type: "status", data: q })}
+                onUpdateStatus={(q) => { ensureQueueInState(q); setModal({ type: "status", data: q }); }}
                 onDelete={deleteQueue}
                 onRangeNeeded={ensureQueueRange}
               />
