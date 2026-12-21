@@ -1,0 +1,16 @@
+-- ดัชนีคิวรอ — ทำให้โหลดรายชื่อคิวรอไม่ต้องไล่ทั้งตาราง
+-- แอปโหลดคิวรอด้วย status = 'waiting_queue' order by id ทีละ 1000 แถว (fetchWaitingQueues)
+-- ไม่มีดัชนี = ไล่ตาม id ทั้งตาราง ~400k แถวเพื่อหา ~1,700 แถว (วัด 21 ธ.ค. 2569: 268 ms ตอนว่าง,
+-- ตอนคนใช้เยอะเกิน 3 วินาทีของ anon แล้วล้ม 500 — ~8% ของการโหลดทั้งวัน, ~25% ตอนดึก)
+-- ดัชนีแบบ partial เก็บเฉพาะคิวรอ จึงเล็กมาก (~1,700 แถว) และไม่ทำให้การแก้คิวช้าลง:
+-- การแก้คิวจริงทุกครั้งเปลี่ยน updated_at (trigger queue_set_concurrency_metadata) ซึ่งมีดัชนีอยู่แล้ว
+-- จึงไม่ได้เป็น HOT update อยู่ก่อนแล้ว; การบันทึกที่ไม่เปลี่ยนอะไรไม่แตะ status จึงยังเป็น HOT ได้เหมือนเดิม
+--
+-- ⚠️ บนโปรดักชันให้สร้างด้วยคำสั่งด้านล่างนี้ (CONCURRENTLY = ไม่ล็อกการเขียน พนักงานใช้งานต่อได้ตามปกติ):
+--     CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_queues_waiting_queue_id ON public.queues (id) WHERE status = 'waiting_queue';
+-- แล้วต้องเช็คว่าใช้ได้จริง (ถ้าสร้างล้มกลางทาง จะเหลือดัชนีเสีย และ IF NOT EXISTS จะข้ามไปเฉย ๆ):
+--     SELECT indisvalid FROM pg_index WHERE indexrelid = 'public.idx_queues_waiting_queue_id'::regclass;  -- ต้องได้ true
+-- ถ้าได้ false: DROP INDEX CONCURRENTLY IF EXISTS public.idx_queues_waiting_queue_id; แล้วสร้างใหม่
+-- ถอยกลับ: DROP INDEX CONCURRENTLY IF EXISTS public.idx_queues_waiting_queue_id;  (ข้อมูลไม่เปลี่ยน แอปไม่ต้องแก้)
+-- CONCURRENTLY รันในทรานแซกชันไม่ได้ ไฟล์ migration นี้จึงใช้ IF NOT EXISTS แบบปกติ: ที่โปรดักชันเป็น no-op (มีดัชนีแล้ว)
+create index if not exists idx_queues_waiting_queue_id on public.queues (id) where status = 'waiting_queue';
