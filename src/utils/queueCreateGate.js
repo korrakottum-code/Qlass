@@ -5,6 +5,8 @@
 // caller must never fall back to the direct insert path; the rejection means
 // nothing was written and the operator must adjust the form instead.
 
+import { sourceColumns } from "./queueSource.js";
+
 export function parseStaffAllowlist(raw) {
   return String(raw || "")
     .split(",")
@@ -50,6 +52,7 @@ export function buildServerQueuePayload(form) {
     // บริเวณที่เลือก (ดู src/utils/procedureAreas.js) — ข้อความไว้แสดงผลเท่านั้น
     // ไม่มีผลต่อการคำนวณเวลา (duration_blocks ทำหน้าที่นั้นอยู่แล้ว)
     area_names: form.areaNames || "",
+    ...sourceColumns(form),
   };
 }
 

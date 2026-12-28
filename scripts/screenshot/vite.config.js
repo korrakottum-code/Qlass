@@ -14,6 +14,7 @@ export default defineConfig({
   define: {
     "import.meta.env.VITE_ENABLE_COUPONS": JSON.stringify("true"), // เดโม/ถ่ายรูปคู่มือ ต้องเห็นเมนูคูปอง
     "import.meta.env.VITE_ENABLE_DEPOSITS": JSON.stringify("true"), // และเมนู "ลูกค้าโอนแล้ว รอจองคิว"
+    "import.meta.env.VITE_ENABLE_QUEUE_SOURCE": JSON.stringify("true"), // และช่อง "ช่องทาง/เพจ" ตอนลงคิว
   },
   envDir: here, // อ่านเฉพาะ .env ในโฟลเดอร์นี้ ไม่แตะ .env จริงของโปรเจกต์
   resolve: {
@@ -24,6 +25,7 @@ export default defineConfig({
       { find: /^(.*\/)?utils\/couponApi(\.js)?$/, replacement: path.join(here, "mockCouponApi.js") },
       { find: /^(.*\/)?utils\/onlineBookingApi(\.js)?$/, replacement: path.join(here, "mockOnlineBookingApi.js") },
       { find: /^(.*\/)?utils\/depositApi(\.js)?$/, replacement: path.join(here, "mockDepositApi.js") },
+      { find: /^(.*\/)?utils\/queueSourceApi(\.js)?$/, replacement: path.join(here, "mockQueueSourceApi.js") },
     ],
   },
 });

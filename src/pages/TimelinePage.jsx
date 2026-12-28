@@ -5,6 +5,8 @@ import { addDays } from "../utils/queueRanges";
 import { CUSTOMER_TYPES, roomTypeMeta } from "../utils/constants";
 import { getBedSwitchState } from "../utils/bedSwitch";
 import HnLookup from "../components/HnLookup";
+import QueueSourceFields from "../components/QueueSourceFields";
+import { QUEUE_SOURCE_ENABLED, sourceError, sourceLabel } from "../utils/queueSource";
 import { useSubmissionLock } from "../hooks/useSubmissionLock";
 import { proceduresForRoom, roomLockLabel } from "../utils/roomProcedures";
 import { areasForProcedure, durationFromAreas, keepValidAreaIds, areaNamesText } from "../utils/procedureAreas";
@@ -12,7 +14,7 @@ import { areasForProcedure, durationFromAreas, keepValidAreaIds, areaNamesText }
 // สถานะที่ยังถือว่า "ยังไม่ยืนยัน" — ปุ่มย้ายเข้าคิวรอใน popover ใช้ได้เฉพาะกลุ่มนี้
 const UNCONFIRMED_STATUSES = ["pending", "follow1", "follow2", "follow3"];
 
-export default function TimelinePage({ queues, branches, rooms, procedures, promos, roomSchedules = [], roomProcedureIndex, procedureAreaIndex, currentUser, onSubmitBooking, onAbandonDraft, onEditQueue, onMoveToWaitingQueue, onToggleBedSwitch, showToast, onRangeNeeded }) {
+export default function TimelinePage({ queues, branches, rooms, procedures, promos, roomSchedules = [], roomProcedureIndex, procedureAreaIndex, currentUser, onSubmitBooking, onAbandonDraft, onEditQueue, onMoveToWaitingQueue, onToggleBedSwitch, showToast, onRangeNeeded, sourcePages = [] }) {
   const [date, setDate] = useState(getTodayStr());
   // เลื่อนไปวันเก่ากว่า 30 วัน → ขอให้ App โหลดวันนั้น
   useEffect(() => { if (date) onRangeNeeded?.(date, date); }, [date, onRangeNeeded]);
@@ -518,6 +520,12 @@ export default function TimelinePage({ queues, branches, rooms, procedures, prom
                   <span style={{ fontWeight: 600 }}>{popup.q.promoName}</span>
                 </div>
               )}
+              {sourceLabel(popup.q) && (
+                <div style={{ display: "flex", gap: 8 }}>
+                  <span style={{ color: "var(--text3)", minWidth: 56 }}>ช่องทาง</span>
+                  <span style={{ color: "var(--text2)" }}>{sourceLabel(popup.q)}</span>
+                </div>
+              )}
               {popup.q.note && (
                 <div style={{ display: "flex", gap: 8 }}>
                   <span style={{ color: "var(--text3)", minWidth: 56 }}>Note</span>
@@ -730,6 +738,11 @@ export default function TimelinePage({ queues, branches, rooms, procedures, prom
                 )}
 
                 {typeChosen && (<>
+                {QUEUE_SOURCE_ENABLED && (
+                  <QueueSourceFields form={bookingForm} setForm={setBookingForm} pages={sourcePages} required groupClass=""
+                    labelProps={{ style: { fontSize: 11, color: "var(--text3)", display: "block", marginBottom: 3 } }}
+                    selectStyle={{ width: "100%", fontSize: 13 }} />
+                )}
                 <div>
                   <label style={{ fontSize: 11, color: "var(--text3)", display: "block", marginBottom: 3 }}>หัตถการ <span style={{ color: "var(--red)" }}> *</span></label>
                   <select style={{ width: "100%", fontSize: 13 }} value={bookingForm.procedureId}
@@ -835,6 +848,7 @@ export default function TimelinePage({ queues, branches, rooms, procedures, prom
                   className="btn btn-primary"
                   disabled={saving || !bookingForm.name.trim() || !bookingForm.phone.trim()
                     || (requiresRecorderNote(currentUser, null) && !bookingForm.recordedNote?.trim())
+                    || !!sourceError(bookingForm, sourcePages)
                     || !bookingForm.procedureId
                     || (!!bookingForm.procedureId && !bookingForm.promoId)}
                   onClick={async () => {

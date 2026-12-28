@@ -95,6 +95,10 @@ export function getEmptyBookingForm() {
     // ชื่อผู้บันทึกจริง — ใช้เมื่อบัญชีที่ล็อกอินเป็นบัญชีที่ใช้ร่วมกันหลายคน (บทบาท
     // branch_manager) ไม่กระทบ recordedBy/ค่าคอม เป็นข้อความอิสระเพื่อตรวจสอบภายหลัง
     recordedNote: "",
+    // ช่องทาง/เพจที่ลูกค้าติดต่อมา (ดู queueSource.js) — ระบบไม่เลือกให้
+    sourceChannel: "",
+    sourcePageId: "",
+    sourcePageName: "",
   };
 }
 

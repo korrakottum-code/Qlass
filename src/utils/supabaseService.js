@@ -6,6 +6,7 @@ import { buildQueueStatusUpdate } from "./queueStatusUpdate";
 import { lookupHnCustomers } from "./hnLookup";
 import { fetchAdsSpend } from "./adsSpend";
 import { retryLoad } from "./retryLoad";
+import { mapSourceRow, sourceColumns } from "./queueSource";
 
 // ═══════════════════════════════════════════════════════════
 // BRANCHES
@@ -826,6 +827,7 @@ export function mapQueueRow(q) {
     statusNote: q.status_note || "",
     recordedBy: q.recorded_by,
     recordedNote: q.recorded_note || "",
+    ...mapSourceRow(q),
     createdAt: q.created_at,
     statusUpdatedAt: q.status_updated_at,
   };
@@ -969,6 +971,7 @@ export async function createQueue(queue) {
       status_note: queue.statusNote,
       recorded_by: queue.recordedBy || null,
       recorded_note: queue.recordedNote || null,
+      ...sourceColumns(queue),
     }])
     .select()
     .single();
@@ -995,6 +998,7 @@ export async function createQueue(queue) {
     statusNote: data.status_note || "",
     recordedBy: data.recorded_by,
     recordedNote: data.recorded_note || "",
+    ...mapSourceRow(data),
     createdAt: data.created_at,
     statusUpdatedAt: data.status_updated_at,
   };
@@ -1023,6 +1027,7 @@ export async function updateQueue(id, queue) {
       // ผู้บันทึก (recorded_by) ไม่เปลี่ยนตอนแก้ไข ยังคงเป็นบัญชีตอนสร้างคิวเสมอ —
       // แก้ได้เฉพาะข้อความชื่อจริงที่พิมพ์เพิ่ม (recorded_note) เท่านั้น
       recorded_note: queue.recordedNote || null,
+      ...sourceColumns(queue),
     })
     .eq("id", id)
     .select()
@@ -1050,6 +1055,7 @@ export async function updateQueue(id, queue) {
     statusNote: data.status_note || "",
     recordedBy: data.recorded_by,
     recordedNote: data.recorded_note || "",
+    ...mapSourceRow(data),
     createdAt: data.created_at,
     statusUpdatedAt: data.status_updated_at,
   };
