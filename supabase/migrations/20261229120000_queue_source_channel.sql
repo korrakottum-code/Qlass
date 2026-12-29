@@ -110,3 +110,8 @@ from (values
   ('Class Clinic เลเซอร์กำจัดขน', null)
 ) as p(name, branch)
 on conflict do nothing;
+
+-- LINE ไม่แยกสาขา มีบัญชีกลาง 2 บัญชี (เจ้าของแจ้ง 29 ธ.ค. 2569)
+insert into public.queue_source_pages (channel, name)
+values ('line', 'Class ธรรมดา'), ('line', 'Class Go')
+on conflict do nothing;

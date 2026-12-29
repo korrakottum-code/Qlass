@@ -36,9 +36,18 @@ test("ไม่มีเพจให้เลือก / รายชื่อ�
 });
 
 test("เพจของสาขาที่เลือกขึ้นก่อน และไม่มีเพจที่ปิดใช้", () => {
-  const r = pagesForChannel(PAGES, "facebook", "b1");
-  assert.deepEqual([r.own.map((p) => p.id), r.others.map((p) => p.id)], [["b"], ["a"]]);
-  assert.deepEqual(pagesForChannel(PAGES, "line", "b1"), { own: [], others: [] });
+  const pages = [...PAGES, { id: "g", channel: "facebook", name: "เลเซอร์กำจัดขน", branchId: "", active: true }];
+  const ids = (branchId) => Object.values(pagesForChannel(pages, "facebook", branchId)).map((l) => l.map((p) => p.id));
+  assert.deepEqual(ids("b1"), [["b"], ["g"], ["a"]]); // สาขานี้ → เพจกลาง → สาขาอื่น
+  assert.deepEqual(ids(""), [[], ["g"], ["a", "b"]]); // ยังไม่เลือกสาขา: ทุกเพจต้องยังเห็นครบ
+  assert.deepEqual(pagesForChannel(PAGES, "line", "b1"), { own: [], shared: [], others: [] });
+});
+
+test("LINE ไม่แยกสาขา: มีบัญชีกลาง 2 บัญชี และต้องเลือกบัญชี", () => {
+  assert.match(migration, /values \('line', 'Class ธรรมดา'\), \('line', 'Class Go'\)/);
+  const line = [{ id: "l1", channel: "line", name: "Class Go", branchId: "", active: true }];
+  assert.match(sourceError({ sourceChannel: "line" }, line, true), /บัญชี LINE/);
+  assert.equal(sourceError({ sourceChannel: "line", ...pageSelection("l1", line) }, line, true), null);
 });
 
 test("ผู้เรียกที่ไม่รู้จักช่องนี้ต้องไม่ล้างค่าเดิม", () => {

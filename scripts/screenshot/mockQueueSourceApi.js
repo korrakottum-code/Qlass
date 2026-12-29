@@ -3,7 +3,10 @@ const pages = [
   { id: "pg1", channel: "facebook", name: "Class Clinic - สาขาขอนแก่น", branchId: "b1", active: true },
   { id: "pg2", channel: "facebook", name: "Class Clinic - สาขาสยาม", branchId: "b2", active: true },
   { id: "pg3", channel: "facebook", name: "Class Clinic คลาสคลินิก", branchId: "", active: true },
+  { id: "pg7", channel: "facebook", name: "Class Clinic เลเซอร์กำจัดขน", branchId: "", active: true },
   { id: "pg4", channel: "tiktok", name: "classclinic.official", branchId: "", active: true },
+  { id: "pg5", channel: "line", name: "Class ธรรมดา", branchId: "", active: true },
+  { id: "pg6", channel: "line", name: "Class Go", branchId: "", active: true },
 ];
 export async function fetchSourcePages() { return pages.map((p) => ({ ...p })); }
 export async function saveSourcePage(p) {

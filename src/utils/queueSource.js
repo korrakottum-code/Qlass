@@ -20,6 +20,9 @@ const ONLINE = { value: "online", label: "จองออนไลน์" }; // 
 export const UNLISTED_PAGE = "__unlisted__";
 export const UNLISTED_PAGE_NAME = "เพจอื่น (ไม่มีในรายการ)";
 
+/** LINE ไม่มีเพจรายสาขา มีแค่บัญชีกลาง (Class ธรรมดา / Class Go) จึงเรียกว่า "บัญชี LINE" */
+export const pageFieldLabel = (channel) => (channel === "line" ? "บัญชี LINE" : "ชื่อเพจ");
+
 export const EMPTY_SOURCE = { sourceChannel: "", sourcePageId: "", sourcePageName: "" };
 
 export function channelLabel(value) {
@@ -31,13 +34,14 @@ export function channelOptions(current) {
   return current === ONLINE.value ? [...SOURCE_CHANNELS, ONLINE] : SOURCE_CHANNELS;
 }
 
-/** เพจที่เปิดใช้ของช่องทางนั้น: เพจของสาขาที่เลือกขึ้นก่อน แล้วตามด้วยเพจอื่นเรียงชื่อ */
+/** เพจที่เปิดใช้ของช่องทางนั้น: เพจของสาขาที่เลือก → เพจกลางที่ใช้ทุกสาขา (เช่น เพจกำจัดขน) → เพจสาขาอื่น */
 export function pagesForChannel(pages, channel, branchId) {
   const list = (pages || []).filter((p) => p.active !== false && p.channel === channel);
   const byName = (a, b) => a.name.localeCompare(b.name, "th");
   return {
     own: list.filter((p) => branchId && p.branchId === branchId).sort(byName),
-    others: list.filter((p) => !branchId || p.branchId !== branchId).sort(byName),
+    shared: list.filter((p) => !p.branchId).sort(byName),
+    others: list.filter((p) => p.branchId && p.branchId !== branchId).sort(byName),
   };
 }
 
@@ -47,7 +51,7 @@ export function sourceError(form, pages, enabled = QUEUE_SOURCE_ENABLED) {
   if (!form?.sourceChannel) return "กรุณาเลือกช่องทางที่ลูกค้าติดต่อมาก่อนบันทึกคิว";
   // ช่องทางที่ยังไม่มีรายชื่อเพจ (หรือรายชื่อโหลดไม่ขึ้น) ไม่บังคับเพจ — ห้ามทำให้ลงคิวไม่ได้
   const hasPages = (pages || []).some((p) => p.active !== false && p.channel === form.sourceChannel);
-  if (hasPages && !form.sourcePageId && !form.sourcePageName) return "กรุณาเลือกชื่อเพจก่อนบันทึกคิว";
+  if (hasPages && !form.sourcePageId && !form.sourcePageName) return `กรุณาเลือก${pageFieldLabel(form.sourceChannel)} ก่อนบันทึกคิว`;
   return null;
 }
 
