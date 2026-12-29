@@ -145,6 +145,10 @@ export function createSessionApi(invoke) {
     fetchDepositStats(token, { from = null, to = null, branchId = null } = {}) {
       return callSessionFunction({ action: "deposit_stats", token, from, to, branchId });
     },
+    // รายชื่อเพจที่ให้เลือกตอนลงคิว (superadmin / head_admin) — ไม่มี id = เพิ่มใหม่
+    saveQueueSourcePage(token, page) {
+      return callSessionFunction({ action: "queue_source_page_save", token, page });
+    },
     flushClientDiagnostics(token, events) {
       return callSessionFunction({ action: "client_diagnostics", token, events });
     },

@@ -12,6 +12,7 @@ const PAGE_TITLES = {
   coupons: "🎟️ คูปอง",
   deposits: "💸 ลูกค้าโอนแล้ว รอจองคิว",
   "online-booking": "🌐 จองออนไลน์ (ลูกค้า)",
+  "queue-pages": "📣 เพจ / ช่องทาง",
   "activity-log": "🔍 ประวัติการลบ",
   branches: "🏢 จัดการสาขา",
   procedures: "💉 จัดการหัตถการ",

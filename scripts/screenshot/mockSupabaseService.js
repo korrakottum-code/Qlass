@@ -228,7 +228,7 @@ export async function deleteStaff(id) { remove(DB.staff, id); }
 
 // ─── queues ───
 export function mapQueueRow(q) {
-  return { id: q.id, name: q.name, phone: q.phone, branchId: q.branch_id, procedureId: q.procedure_id, promoId: q.promo_id, price: q.price ? parseFloat(q.price) : "", note: q.note || "", customerType: q.customer_type, date: q.date, timeBlock: q.time_block, durationBlocks: q.duration_blocks ?? null, roomId: q.room_id, status: q.status, statusNote: q.status_note || "", recordedBy: q.recorded_by, recordedNote: q.recorded_note || "", createdAt: q.created_at, statusUpdatedAt: q.status_updated_at };
+  return { id: q.id, name: q.name, phone: q.phone, branchId: q.branch_id, procedureId: q.procedure_id, promoId: q.promo_id, price: q.price ? parseFloat(q.price) : "", note: q.note || "", customerType: q.customer_type, date: q.date, timeBlock: q.time_block, durationBlocks: q.duration_blocks ?? null, roomId: q.room_id, status: q.status, statusNote: q.status_note || "", recordedBy: q.recorded_by, recordedNote: q.recorded_note || "", sourceChannel: q.source_channel || "", sourcePageId: q.source_page_id || "", sourcePageName: q.source_page_name || "", createdAt: q.created_at, statusUpdatedAt: q.status_updated_at };
 }
 export async function fetchQueues(opts = {}) {
   const { sinceDate = null, untilDate = null, onResult = null } = opts;

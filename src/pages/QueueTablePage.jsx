@@ -1,3 +1,4 @@
+import { sourceLabel } from "../utils/queueSource";
 import { useState, useMemo, useEffect, useCallback, memo } from "react";
 import { CUSTOMER_TYPES, QUEUE_STATUSES, roomTypeMeta } from "../utils/constants";
 import { getTodayStr, formatThaiDate, blockToTime, formatRecorderLabel, getCustomerBadgeClass, isOverdueUnconfirmed, isoToLocalDateStr, isActiveQueueStatus } from "../utils/helpers";
@@ -176,6 +177,9 @@ function QueueDataTable({
                       </span>
                     ) : <span style={{ color: "var(--text3)" }}>—</span>;
                   })()}
+                  {sourceLabel(q) && (
+                    <div style={{ fontSize: 10, color: "var(--text3)", marginTop: 2, overflowWrap: "anywhere" }}>📣 {sourceLabel(q)}</div>
+                  )}
                 </td>
                 <td>
                   <StatusBadge status={q.status} />

@@ -6,6 +6,8 @@ import { WORK_BLOCKS, blockToTime, formatRecorderLabel, formatThaiDate, getEmpty
 import { proceduresForRoom, isRoomConfigured, roomLockLabel } from "../utils/roomProcedures";
 import { areasForProcedure, durationFromAreas, keepValidAreaIds, areaNamesText } from "../utils/procedureAreas";
 import SmartParseBox from "../components/SmartParseBox";
+import QueueSourceFields from "../components/QueueSourceFields";
+import { QUEUE_SOURCE_ENABLED, sourceLabel } from "../utils/queueSource";
 import HnLookup from "../components/HnLookup";
 import { useSubmissionLock } from "../hooks/useSubmissionLock";
 
@@ -29,7 +31,7 @@ export default function BookingPage({
   branches, rooms, procedures, promos,
   roomSchedules, queues, roomProcedureIndex, procedureAreaIndex,
   onSubmit, onQuickAddPromo, onSmartApply, onBulkBooking, parseHints, todayStats,
-  currentUser, showToast,
+  currentUser, showToast, sourcePages = [],
 }) {
   const [showQuickPromo, setShowQuickPromo] = useState(false);
   // ค้น HN เจอ = ขึ้นคำใบ้ว่าเคยมีประวัติ แต่ไม่เลือกประเภทให้
@@ -552,6 +554,10 @@ export default function BookingPage({
               </div>
             )}
 
+            {QUEUE_SOURCE_ENABLED && (
+              <QueueSourceFields form={form} setForm={setForm} pages={sourcePages} required={!editingQueueId} />
+            )}
+
             {/* หัตถการ + โปร */}
             <div className="form-group">
               <label className="form-label">หัตถการหลักที่สนใจ{!editingQueueId && !isWaitingQueueMode && <span style={{ color: "var(--red)" }}> *</span>}</label>
@@ -899,6 +905,7 @@ export default function BookingPage({
                   ["💉 หัตถการ",  procedure?.name || "—"],
                   ["🏷️ โปร/แพ็ก",  promo?.name || "—"],
                   ["💰 ราคา",      form.price ? `฿${Number(form.price).toLocaleString()}` : "—"],
+                  ...(QUEUE_SOURCE_ENABLED ? [["📣 ช่องทาง", sourceLabel(form) || "—"]] : []),
                   ["📝 Note",       form.note || "—"],
                 ].map(([label, value]) => (
                   <div key={label} style={{ display: "flex", gap: 8 }}>

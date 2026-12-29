@@ -61,6 +61,18 @@ function publicStaff(staff: Record<string, unknown>) {
   };
 }
 
+// ช่องทาง + เพจตอนลงคิว — ค่าต้องตรงกับ src/utils/queueSource.js
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const queueSourcePageRoles = new Set(["superadmin", "head_admin"]);
+const queueSourcePageChannels = new Set(["facebook", "line", "tiktok", "instagram"]);
+const queueSourceChannels = new Set([...queueSourcePageChannels, "phone", "walkin", "other"]);
+function queueSourcePatch(queue: Record<string, unknown>) {
+  if (!queueSourceChannels.has(String(queue.source_channel ?? ""))) return null;
+  const pageId = String(queue.source_page_id ?? "");
+  const pageName = typeof queue.source_page_name === "string" ? queue.source_page_name.trim().slice(0, 120) : "";
+  return { source_channel: queue.source_channel, source_page_id: uuidPattern.test(pageId) ? pageId : null, source_page_name: pageName || null };
+}
+
 const authenticatedRoles = new Set(["ceo", "superadmin", "head_admin", "admin", "branch_manager", "cashier"]);
 const staffManagementRoles = new Set(["superadmin", "head_admin"]);
 // หน้า "จัดการสาขา" เปิดให้ superadmin คนเดียวใน constants.js — ฝั่งเซิร์ฟเวอร์ต้องเข้มเท่ากัน
@@ -891,6 +903,26 @@ Deno.serve(async (req) => {
       }, 200, origin);
     }
 
+    if (body?.action === "queue_source_page_save") {
+      const current = await findSession(body.token);
+      if (!current) return response({ error: "invalid_session" }, 401, origin);
+      if (!queueSourcePageRoles.has(String(current.user.role ?? ""))) return response({ error: "forbidden" }, 403, origin);
+      const page = body.page ?? {};
+      const name = typeof page.name === "string" ? page.name.trim() : "";
+      if (!queueSourcePageChannels.has(page.channel) || !name || name.length > 120 || typeof page.active !== "boolean"
+        || (page.branchId && !uuidPattern.test(String(page.branchId))) || (page.id && !uuidPattern.test(String(page.id)))) {
+        return response({ error: "invalid_page_payload" }, 400, origin);
+      }
+      const row = { channel: page.channel, name, branch_id: page.branchId || null, active: page.active, updated_at: new Date().toISOString() };
+      const query = page.id
+        ? supabase.from("queue_source_pages").update(row).eq("id", page.id)
+        : supabase.from("queue_source_pages").insert(row);
+      const { data, error } = await query.select("id,channel,name,branch_id,active").single();
+      if (error?.code === "23505") return response({ error: "duplicate_page" }, 409, origin);
+      if (error) throw error;
+      return response({ page: data }, 200, origin);
+    }
+
     if (body?.action === "session") {
       const current = await findSession(body.token);
       if (!current) return response({ error: "invalid_session" }, 401, origin);
@@ -928,6 +960,13 @@ Deno.serve(async (req) => {
           return response({ error: errorCode }, status, origin);
         }
         throw error;
+      }
+      // ช่องทาง/เพจ (20261229120000) เขียนตามหลัง ไม่แก้ create_queue_v1 — ล้มแล้วคิวยังอยู่ ห้ามตอบว่าบันทึกไม่สำเร็จ
+      const source = queueSourcePatch(body.queue);
+      if (source && data?.id && !data.source_channel) {
+        const { data: patched, error: sourceSaveError } = await supabase.from("queues").update(source).eq("id", data.id).select().single();
+        if (sourceSaveError) console.error("queue source save failed", sourceSaveError.message);
+        else return response({ queue: patched }, 200, origin);
       }
       return response({ queue: data }, 200, origin);
     }

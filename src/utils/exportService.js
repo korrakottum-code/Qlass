@@ -1,3 +1,4 @@
+import { QUEUE_SOURCE_ENABLED, channelLabel } from "./queueSource";
 import { formatThaiDate, blockToTime, getTodayStr } from "./helpers";
 import { filterQueuesForExport } from "./exportFilters";
 import { depositStatsSheetRows } from "./deposits";
@@ -164,7 +165,7 @@ export function exportQueueData(queues, branches, rooms, procedures, promos, sta
   const filteredQueues = filterQueuesForExport(queues, { startDate, endDate, branchId, includeCourse: false });
 
   const rows = [
-    ["วันที่", "เวลา", "ชื่อลูกค้า", "เบอร์โทร", "สาขา", "ห้อง", "หัตถการ", "โปร/แพ็กเกจ", "ประเภทลูกค้า", "ราคา (฿)", "สถานะ", "หมายเหตุ", "พนักงานบันทึก"]
+    ["วันที่", "เวลา", "ชื่อลูกค้า", "เบอร์โทร", "สาขา", "ห้อง", "หัตถการ", "โปร/แพ็กเกจ", "ประเภทลูกค้า", "ราคา (฿)", "สถานะ", "หมายเหตุ", "พนักงานบันทึก", ...(QUEUE_SOURCE_ENABLED ? ["ช่องทาง", "ชื่อเพจ"] : [])]
   ];
 
   const statusLabels = {
@@ -204,6 +205,7 @@ export function exportQueueData(queues, branches, rooms, procedures, promos, sta
       statusLabels[q.status] || q.status,
       q.note || "",
       staffMember ? (staffMember.nickname || staffMember.name) : "-",
+      ...(QUEUE_SOURCE_ENABLED ? [channelLabel(q.sourceChannel) || "-", q.sourcePageName || "-"] : []),
     ]);
   });
 
@@ -433,7 +435,7 @@ export function exportBookingReport(queues, branches, rooms, procedures, promos,
 
   // Detail rows
   const detailRows = [
-    ["วันที่", "เวลา", "ชื่อลูกค้า", "เบอร์โทร", "สาขา", "ห้อง", "หัตถการ", "โปร/แพ็กเกจ", "ประเภทลูกค้า", "ราคา (฿)", "สถานะ", "หมายเหตุสถานะ", "พนักงานบันทึก"],
+    ["วันที่", "เวลา", "ชื่อลูกค้า", "เบอร์โทร", "สาขา", "ห้อง", "หัตถการ", "โปร/แพ็กเกจ", "ประเภทลูกค้า", "ราคา (฿)", "สถานะ", "หมายเหตุสถานะ", "พนักงานบันทึก", ...(QUEUE_SOURCE_ENABLED ? ["ช่องทาง", "ชื่อเพจ"] : [])],
   ];
 
   // Sort by date asc, then time asc
@@ -465,6 +467,7 @@ export function exportBookingReport(queues, branches, rooms, procedures, promos,
       statusLabels[q.status] || q.status,
       q.statusNote || "",
       staffMember ? (staffMember.nickname || staffMember.name) : "-",
+      ...(QUEUE_SOURCE_ENABLED ? [channelLabel(q.sourceChannel) || "-", q.sourcePageName || "-"] : []),
     ]);
   });
 

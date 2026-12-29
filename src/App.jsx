@@ -58,6 +58,8 @@ import { CATCH_UP_MAX_REMOVALS } from "./utils/realtimeCatchUp";
 import { getBedSwitchState, buildBedSwitchClosure, listQueuesOnBed, isSamePlacement } from "./utils/bedSwitch";
 import { BACKDATE_MESSAGE, isPastPlacement } from "./utils/backdateRule";
 import { buildRescheduledQueue } from "./utils/rescheduleQueue";
+import { QUEUE_SOURCE_ENABLED, sourceError } from "./utils/queueSource";
+import { fetchSourcePages } from "./utils/queueSourceApi";
 import { buildRoomProcedureIndex, isProcedureAllowedInRoom, shouldEnforceOnSave, procedureRoomBlockMessage } from "./utils/roomProcedures";
 import { buildProcedureAreaIndex } from "./utils/procedureAreas";
 import { planPromoReorder } from "./utils/promoReorder";
@@ -103,6 +105,7 @@ import { shouldCheckTiktokBedRule, tiktokBedRuleCheck, tiktokBedRuleMessage, tik
 const CouponPage = lazy(() => import("./pages/CouponPage"));
 const DepositPage = lazy(() => import("./pages/DepositPage"));
 // ตั้งค่าลูกค้าจองเอง (/#book): สาขาที่เปิด + บริการที่ให้จอง — ข้อมูลอยู่ฝั่งเซิร์ฟเวอร์ (staff-session online_booking_*)
+const QueueSourcePagesPage = lazy(() => import("./pages/QueueSourcePagesPage"));
 const OnlineBookingSettingsPage = lazy(() => import("./pages/OnlineBookingSettingsPage"));
 
 export default function App() {
@@ -120,6 +123,7 @@ export default function App() {
   // [{ id, procedureId, name, blocks, ... }] — บริเวณของหัตถการ (Diode: รักแร้/แขน/ขา/hollywood)
   // หัตถการที่ไม่มีแถวเลย = ยังไม่ตั้งค่า ต้องทำงานเหมือนเดิมทุกอย่าง (ดู src/utils/procedureAreas.js)
   const [procedureAreas, setProcedureAreas] = useState([]);
+  const [sourcePages, setSourcePages] = useState([]); // รายชื่อเพจที่ให้เลือกตอนลงคิว
   const [queues, setQueues] = useState([]);
   const [categories, setCategories] = useState(PROCEDURE_CATEGORIES);
   const [staff, setStaff] = useState([]);
@@ -186,6 +190,16 @@ export default function App() {
   // ─── Smart parser learning ───
   const [parseHints, setParseHints] = useState({ branchAliases: {}, procedureAliases: {} });
   const [lastParseSnapshot, setLastParseSnapshot] = useState(null);
+
+  // รายชื่อเพจโหลดหลังเข้าแอปแล้ว ไม่ถ่วงการเปิด ล้ม = ลองใหม่เองเงียบ ๆ (ระหว่างนั้นไม่บังคับเลือกเพจ ดู sourceError)
+  useEffect(() => {
+    if (!QUEUE_SOURCE_ENABLED || !isDataReady) return undefined;
+    let cancelled = false;
+    retryLoad(fetchSourcePages, { isCancelled: () => cancelled, maxDelayMs: BACKGROUND_RETRY_MAX_MS })
+      .then((data) => { if (!cancelled) setSourcePages(data); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [isDataReady]);
 
   // ─── Load data from Supabase on initial mount ───
   useEffect(() => {
@@ -810,6 +824,13 @@ export default function App() {
     // ที่กำลังแก้ไข (เจ้าของงานยืนยันแล้วว่าเอาแค่จากนี้ไปพอ)
     if (!editingQueueId && form.status !== "waiting_queue" && form.procedureId && !form.promoId) {
       showToast("error", "กรุณาเลือกโปร/แพ็กเกจก่อนบันทึกคิว");
+      return;
+    }
+
+    // ─── บังคับช่องทาง + ชื่อเพจ (คิวใหม่ทุกบัญชี ทุกประเภทลูกค้า รวมคิวรอ — เจ้าของสั่ง 28 ธ.ค. 2569) ───
+    const sourceProblem = editingQueueId ? null : sourceError(form, sourcePages);
+    if (sourceProblem) {
+      showToast("error", sourceProblem);
       return;
     }
 
@@ -2010,6 +2031,7 @@ export default function App() {
 
             {page === "booking" && (
               <BookingPage
+                sourcePages={sourcePages}
                 form={form}
                 setForm={setForm}
                 editingQueueId={editingQueueId}
@@ -2186,6 +2208,7 @@ export default function App() {
 
             {page === "timeline" && (
               <TimelinePage
+                sourcePages={sourcePages}
                 queues={filteredQueues}
                 branches={filteredBranches}
                 rooms={filteredRooms}
@@ -2220,6 +2243,12 @@ export default function App() {
                   // เสมอไม่มีคิวรอ จึงไม่ต้องเช็ค status แยกแบบหน้าบันทึกคิว
                   if (bookingForm.procedureId && !bookingForm.promoId) {
                     showToast("error", "กรุณาเลือกโปร/แพ็กเกจก่อนบันทึกคิว");
+                    return false;
+                  }
+                  // บังคับช่องทาง + ชื่อเพจ — กติกาเดียวกับหน้าบันทึกคิว
+                  const sourceProblem = sourceError(bookingForm, sourcePages);
+                  if (sourceProblem) {
+                    showToast("error", sourceProblem);
                     return false;
                   }
                   // เตียงรับหัตถการนี้ไหม — Timeline สร้างคิวใหม่เสมอ จึงตรวจทุกครั้ง
@@ -2444,6 +2473,17 @@ export default function App() {
                   pendingLink={pendingDepositLink}
                   onRetryLink={retryPendingDepositLink}
                   onDismissPendingLink={() => setPendingDepositLink(null)}
+                />
+              </Suspense>
+            )}
+
+            {page === "queue-pages" && (
+              <Suspense fallback={<div style={{ padding: 24 }}>กำลังโหลด…</div>}>
+                <QueueSourcePagesPage
+                  pages={sourcePages}
+                  branches={branches}
+                  onSaved={(saved) => setSourcePages((prev) => [...prev.filter((p) => p.id !== saved.id), saved])}
+                  onToast={showToast}
                 />
               </Suspense>
             )}

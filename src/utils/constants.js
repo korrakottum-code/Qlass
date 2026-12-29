@@ -1,3 +1,4 @@
+import { QUEUE_SOURCE_ENABLED } from "./queueSource.js";
 // ─── INITIAL MASTER DATA ───
 
 export const initBranches = [
@@ -143,6 +144,7 @@ export const NAV_ITEMS = [
   { id: "branches",      label: "จัดการสาขา",          icon: "🏢" },
   { id: "procedures",    label: "จัดการหัตถการ",        icon: "💉" },
   { id: "promos",        label: "จัดการโปร/แพ็กเกจ",   icon: "🏷️" },
+  { id: "queue-pages",   label: "เพจ / ช่องทาง",       icon: "📣" },
   { id: "rooms",         label: "จัดการห้อง",           icon: "🚪" },
   { id: "room-schedule", label: "ตารางห้อง/เครื่อง",   icon: "📅" },
   { id: "staff",         label: "จัดการพนักงาน",        icon: "👥" },
@@ -168,7 +170,7 @@ const ROLE_DEFS = [
     branchScope: "all",
     color: "#dc2626",
     bg: "rgba(220,38,38,0.1)",
-    pages: ["ceo-dashboard","booking","queue-table","waiting-queue","timeline","summary","capacity","commission","export","tickets","coupons","deposits","online-booking","branches","procedures","promos","rooms","room-schedule","staff","activity-log","manual"],
+    pages: ["ceo-dashboard","booking","queue-table","waiting-queue","timeline","summary","capacity","commission","export","tickets","coupons","deposits","online-booking","branches","procedures","promos","queue-pages","rooms","room-schedule","staff","activity-log","manual"],
   },
   {
     value: "head_admin",
@@ -176,7 +178,7 @@ const ROLE_DEFS = [
     branchScope: "all",
     color: "#7c3aed",
     bg: "rgba(124,58,237,0.1)",
-    pages: ["ceo-dashboard","booking","queue-table","waiting-queue","timeline","summary","capacity","commission","export","tickets","coupons","deposits","online-booking","procedures","promos","rooms","room-schedule","staff","activity-log","manual"],
+    pages: ["ceo-dashboard","booking","queue-table","waiting-queue","timeline","summary","capacity","commission","export","tickets","coupons","deposits","online-booking","procedures","promos","queue-pages","rooms","room-schedule","staff","activity-log","manual"],
   },
   {
     value: "admin",
@@ -213,9 +215,10 @@ export const COUPONS_ENABLED = import.meta.env?.VITE_ENABLE_COUPONS === "true";
 // เมนู "ลูกค้าโอนแล้ว รอจองคิว" ซ่อนไว้แบบเดียวกับคูปอง จนกว่าตาราง transfer_deposits + staff-session deposit_* จะขึ้นระบบจริง
 // เปิดด้วย VITE_ENABLE_DEPOSITS=true (ต้อง build/deploy ใหม่)
 export const DEPOSITS_ENABLED = import.meta.env?.VITE_ENABLE_DEPOSITS === "true";
+// ช่องทาง/เพจตอนลงคิว: เมนู "เพจ / ช่องทาง" ซ่อนตามสวิตช์เดียวกับช่องในฟอร์ม (VITE_ENABLE_QUEUE_SOURCE)
 export const ROLES = ROLE_DEFS.map((role) => ({
   ...role,
-  pages: role.pages.filter((page) => (page !== "coupons" || COUPONS_ENABLED) && (page !== "deposits" || DEPOSITS_ENABLED)),
+  pages: role.pages.filter((page) => (page !== "coupons" || COUPONS_ENABLED) && (page !== "deposits" || DEPOSITS_ENABLED) && (page !== "queue-pages" || QUEUE_SOURCE_ENABLED)),
 }));
 
 // ─── INITIAL STAFF ───
